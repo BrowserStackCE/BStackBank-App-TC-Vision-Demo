@@ -1,0 +1,156 @@
+name: TC Revise Test Cases
+
+# Started from Slack with /tm <instruction> (Slack -> Cloudflare Worker -> workflow_dispatch;
+# see slack-relay/README.md). Test Companion applies the instruction to the test cases in the
+# Test Management folder (delete / update / add), then a before/after summary is posted to Slack.
+# Repeat /tm until the cases look right, then /automate <n> or /automate all.
+on:
+  workflow_dispatch:
+    inputs:
+      instruction:
+        description: "What to do with the test cases (delete / update / add), in plain words"
+        required: true
+      project:
+        description: "Test Management project id"
+        required: false
+        default: "PR-82"
+      folder:
+        description: "Test Management folder id"
+        required: false
+        default: "61028035"
+
+# Same group as tc-automate so cases are never edited while they are being automated.
+concurrency:
+  group: tc-folder-${{ github.event.inputs.folder || '61028035' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TC_PIN_VERSION: "1.1.9"
+  TC_SHA256: "09895a6c281c08daf78c0df22f5fdba663875a7a1f522bbb0dff6dcb3fe9c596"
+  TM_PROJECT: ${{ github.event.inputs.project || 'PR-82' }}
+  TM_FOLDER_ID: ${{ github.event.inputs.folder || '61028035' }}
+
+jobs:
+  revise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install tc (pinned)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/tc-install.sh https://test-companion.browserstack.com/cli/install.sh
+          TC_VERSION="$TC_PIN_VERSION" sh /tmp/tc-install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sign in
+        timeout-minutes: 2
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: |
+          tc auth login
+          tc tm use browserstack
+
+      - name: Snapshot cases (before)
+        run: tc tm cases -p "$TM_PROJECT" -f "$TM_FOLDER_ID" --json > before.json
+
+      - name: Apply instruction
+        id: revise
+        env:
+          INSTRUCTION: ${{ github.event.inputs.instruction }}
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          PROMPT="You are revising manual test cases in BrowserStack Test Management.
+          Scope: project ${TM_PROJECT}, folder id ${TM_FOLDER_ID} only. Never read, edit or delete cases in any other folder or project.
+          Use the tc tm commands to do the work (tc tm cases to list, tc tm edit --from-file to update, tc tm rm --yes to delete, tc tm create to add). Run them non-interactively.
+          New or updated cases are manual and step-based: a title, preconditions, numbered steps and one clear expected result per step. Do not create automation scripts.
+          Do not explore a device or app; work only from the existing cases and the instruction.
+          Only do what the instruction asks. If it is ambiguous or would affect cases you cannot identify, change nothing and say so.
+
+          Instruction from the user:
+          ${INSTRUCTION}"
+          tc run --yolo --json --no-repo --max-time 20m \
+            --tm-service browserstack --tm-project "$TM_PROJECT" --tm-folder "$TM_FOLDER_ID" \
+            "$PROMPT" 2>&1 | tee tc-revise.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Snapshot cases (after)
+        if: always()
+        run: tc tm cases -p "$TM_PROJECT" -f "$TM_FOLDER_ID" --json > after.json || true
+
+      # The summary is built from the real before/after state, not from the agent's own report.
+      - name: Build summary
+        if: always()
+        id: summary
+        run: |
+          node -e '
+            const fs = require("fs");
+            const load = (f) => {
+              try {
+                let d = JSON.parse(fs.readFileSync(f, "utf8"));
+                if (!Array.isArray(d)) d = d.test_cases || d.cases || d.data || [];
+                const m = new Map();
+                for (const c of d) m.set(String(c.identifier || c.id), String(c.name || c.title || ""));
+                return m;
+              } catch { return null; }
+            };
+            const before = load("before.json"), after = load("after.json");
+            let out;
+            if (!before || !after) {
+              out = "Could not compare the cases before and after the change.";
+            } else {
+              const added = [...after].filter(([k]) => !before.has(k));
+              const removed = [...before].filter(([k]) => !after.has(k));
+              const renamed = [...after].filter(([k, v]) => before.has(k) && before.get(k) !== v);
+              const fmt = (a) => a.map(([k, v]) => `  - ${k}: ${v}`).join("\n");
+              const parts = [];
+              if (added.length) parts.push(`Added (${added.length}):\n${fmt(added)}`);
+              if (removed.length) parts.push(`Deleted (${removed.length}):\n${fmt(removed)}`);
+              if (renamed.length) parts.push(`Renamed (${renamed.length}):\n${renamed.map(([k, v]) => `  - ${k}: ${before.get(k)} -> ${v}`).join("\n")}`);
+              parts.push(`Cases in folder now: ${after.size} (was ${before.size}). Edits to steps or fields inside a case are not listed here; open the folder to review them.`);
+              out = parts.join("\n");
+            }
+            fs.writeFileSync("summary.txt", out + "\n");
+            console.log(out);
+          '
+
+      - name: Notify Slack
+        if: always()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          INSTRUCTION: ${{ github.event.inputs.instruction }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then echo "SLACK_WEBHOOK_URL not set, skipping"; exit 0; fi
+          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT}/folder/${TM_FOLDER_ID}/test-cases"
+          if [ "$JOB_STATUS" = "success" ]; then ICON=":white_check_mark:"; else ICON=":x:"; fi
+          SUMMARY="$(cat summary.txt 2>/dev/null || echo 'No summary available.')"
+          TEXT="${ICON} Test case revision: ${JOB_STATUS}
+          Instruction: ${INSTRUCTION}
+          ${SUMMARY}
+          Folder: ${FOLDER_URL}
+          Run: ${RUN_URL}"
+          if [ "$JOB_STATUS" = "success" ]; then
+            TEXT="${TEXT}
+          Next: send /tm <instruction> to revise again, or /automate <n> / /automate all to generate the scripts."
+          fi
+          PAYLOAD="$(node -e 'console.log(JSON.stringify({text: process.argv[1]}))' "$TEXT")"
+          curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tc-revise-logs
+          path: |
+            tc-revise.log
+            before.json
+            after.json
+            summary.txt
+          if-no-files-found: ignore
+          retention-days: 7

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       num_cases:
-        description: "How many test cases to automate (first N not-yet-automated cases in the folder)"
+        description: "How many test cases to automate (first N not-yet-automated cases in the folder), or 'all' for every not-yet-automated case"
         required: true
         default: "2"
       app:
@@ -29,7 +29,7 @@ on:
         default: "main"
 
 concurrency:
-  group: tc-automate
+  group: tc-folder-${{ github.event.inputs.folder || '61028035' }}
   cancel-in-progress: false
 
 permissions:
@@ -135,7 +135,7 @@ jobs:
           GROUNDED=0
           while IFS=$'\t' read -r ID NAME; do
             [ -z "$ID" ] && continue
-            [ "$COUNT" -ge "$NUM_CASES" ] && break
+            if [ "$NUM_CASES" != "all" ] && [ "$COUNT" -ge "$NUM_CASES" ]; then break; fi
 
             # Ground selectors on the device for the case about to be automated.
             if [ "$GROUNDED" -eq 0 ]; then
@@ -172,7 +172,7 @@ jobs:
             echo "nothing_to_do=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$COUNT" -lt "$NUM_CASES" ]; then echo "::warning::Only $COUNT of $NUM_CASES requested cases could be automated (the rest are already automated)."; fi
+          if [ "$NUM_CASES" != "all" ] && [ "$COUNT" -lt "$NUM_CASES" ]; then echo "::warning::Only $COUNT of $NUM_CASES requested cases could be automated (the rest are already automated)."; fi
           echo "Automated: $DONE"
           echo "ids=$DONE" >> "$GITHUB_OUTPUT"
           echo "nothing_to_do=false" >> "$GITHUB_OUTPUT"
