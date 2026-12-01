@@ -32,6 +32,8 @@ env:
   TC_SHA256: "09895a6c281c08daf78c0df22f5fdba663875a7a1f522bbb0dff6dcb3fe9c596"
   TM_PROJECT: ${{ github.event.inputs.project || 'PR-82' }}
   TM_FOLDER_ID: ${{ github.event.inputs.folder || '61028035' }}
+  # Numeric project id, only used to build the folder link (the web URL uses it, not PR-82).
+  TM_PROJECT_NUM: "4297412"
 
 jobs:
   revise:
@@ -59,6 +61,7 @@ jobs:
 
       - name: Apply instruction
         id: revise
+        timeout-minutes: 20
         env:
           INSTRUCTION: ${{ github.event.inputs.instruction }}
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
@@ -74,9 +77,9 @@ jobs:
 
           Instruction from the user:
           ${INSTRUCTION}"
-          tc run --yolo --json --no-repo --max-time 20m \
-            --tm-service browserstack --tm-project "$TM_PROJECT" --tm-folder "$TM_FOLDER_ID" \
-            "$PROMPT" 2>&1 | tee tc-revise.log
+          # Only flags the pinned tc 1.1.9 lists for `tc run` (--yolo, --json). The project and folder
+          # scope is carried in the prompt; the step's timeout-minutes bounds the run.
+          tc run --yolo --json "$PROMPT" 2>&1 | tee tc-revise.log
           exit "${PIPESTATUS[0]}"
 
       - name: Snapshot cases (after)
@@ -128,7 +131,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then echo "SLACK_WEBHOOK_URL not set, skipping"; exit 0; fi
-          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT}/folder/${TM_FOLDER_ID}/test-cases"
+          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT_NUM}/folder/${TM_FOLDER_ID}/test-cases"
           if [ "$JOB_STATUS" = "success" ]; then ICON=":white_check_mark:"; else ICON=":x:"; fi
           SUMMARY="$(cat summary.txt 2>/dev/null || echo 'No summary available.')"
           TEXT="${ICON} Test case revision: ${JOB_STATUS}

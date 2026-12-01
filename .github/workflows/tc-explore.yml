@@ -42,6 +42,7 @@ env:
   TM_PROJECT: "PR-82"                     # Test-Companion-Demo-Vision
   TM_FOLDER_NAME: "Functional"
   TM_FOLDER_ID: "61028035"
+  TM_PROJECT_NUM: "4297412"               # numeric project id, only for the folder link
   # workflow_run (auto) has no inputs, so fall back to Google Pixel 9. OS version stays empty.
   DEVICE: ${{ github.event.inputs.device || 'Google Pixel 9' }}
   OS_VERSION: ${{ github.event.inputs.os_version }}
@@ -175,7 +176,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then echo "SLACK_WEBHOOK_URL not set, skipping"; exit 0; fi
-          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT}/folder/${TM_FOLDER_ID}/test-cases"
+          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT_NUM}/folder/${TM_FOLDER_ID}/test-cases"
           if [ "$JOB_STATUS" = "success" ]; then ICON=":white_check_mark:"; else ICON=":x:"; fi
           TEXT="${ICON} Test Companion exploration: ${JOB_STATUS}
           App: ${BS_URL}
