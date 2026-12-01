@@ -8,6 +8,7 @@ ALLOWED_SLACK_USER_IDS = "U0APG04K4D9"
 GITHUB_REPO = "BrowserStackCE/BStackBank-App-TC-Vision-Demo"
 REF = "main"
 WORKFLOW_FILE = "tc-automate.yml"
+REVISE_WORKFLOW_FILE = "tc-revise.yml"
 # ...
 
 
