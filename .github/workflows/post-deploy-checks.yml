@@ -1,0 +1,120 @@
+name: Post-deployment checks
+
+# Verifies the deployed backend and the uploaded BrowserStack app.
+# - After "Build release APK" finishes: confirms the APK is on App Automate.
+# - On demand / nightly: confirms the backend is healthy and the API answers.
+on:
+  workflow_run:
+    workflows: ['Build release APK']
+    types: [completed]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'Backend base URL (defaults to the API_URL secret / Render deployment)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_API_URL: https://bs-banking-app.onrender.com
+
+jobs:
+  backend-health:
+    name: Backend health + API smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve API URL
+        id: url
+        env:
+          INPUT_URL: ${{ github.event.inputs.api_url }}
+          SECRET_URL: ${{ secrets.EXPO_PUBLIC_API_URL }}
+        run: |
+          URL="${INPUT_URL:-${SECRET_URL:-$DEFAULT_API_URL}}"
+          echo "base=${URL%/}" >> "$GITHUB_OUTPUT"
+
+      # Render free instances sleep; allow a cold start of up to ~2 minutes.
+      - name: Verify /health endpoint
+        env:
+          BASE: ${{ steps.url.outputs.base }}
+        run: |
+          for i in $(seq 1 12); do
+            CODE=$(curl -s -o health.json -w '%{http_code}' --max-time 20 "$BASE/health" || echo 000)
+            echo "attempt $i: HTTP $CODE"
+            if [ "$CODE" = "200" ]; then
+              cat health.json; echo
+              grep -q '"status":"ok"' health.json && exit 0
+              echo "::error::/health returned 200 but status is not ok"; exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::$BASE/health did not return 200 (is the new /health route deployed?)"
+          exit 1
+
+      - name: API smoke test
+        env:
+          BASE: ${{ steps.url.outputs.base }}
+        run: |
+          set -euo pipefail
+          echo "GET / -> expect running banner"
+          curl -fsS --max-time 20 "$BASE/" | grep -q 'BStack Bank Server running'
+
+          echo "GET /cards without token -> expect 401"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$BASE/cards")
+          test "$CODE" = "401" || { echo "::error::expected 401, got $CODE"; exit 1; }
+
+          echo "Smoke test passed"
+
+  verify-apk-upload:
+    name: Verify APK on BrowserStack
+    # Only after a successful APK build (or when run by hand).
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve BStackBankLatest on App Automate
+        id: app
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          BS_URL="$(node frontend/scripts/resolve-bs-app.js BStackBankLatest)"
+          case "$BS_URL" in bs://*) ;; *) echo "::error::invalid app id: $BS_URL"; exit 1;; esac
+          echo "bs_url=$BS_URL" >> "$GITHUB_OUTPUT"
+          echo "BrowserStack app: $BS_URL"
+
+      - name: Confirm the app was uploaded recently
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          RUN_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          curl -fsS -u "$BROWSERSTACK_USERNAME:$BROWSERSTACK_ACCESS_KEY" \
+            "https://api-cloud.browserstack.com/app-automate/recent_apps/BStackBankLatest" > apps.json
+          node -e '
+            const apps = JSON.parse(require("fs").readFileSync("apps.json", "utf8"));
+            const list = Array.isArray(apps) ? apps : [];
+            if (!list.length) { console.error("No BStackBankLatest upload found"); process.exit(1); }
+            const latest = list[0];
+            console.log("Latest upload:", latest.app_name, latest.app_url, latest.uploaded_at);
+            if (process.env.RUN_EVENT === "workflow_run") {
+              const ageMin = (Date.now() - new Date(latest.uploaded_at).getTime()) / 60000;
+              if (ageMin > 30) { console.error(`Latest upload is ${Math.round(ageMin)} min old; expected a fresh build`); process.exit(1); }
+            }
+          '

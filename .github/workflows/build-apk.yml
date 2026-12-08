@@ -1,13 +1,23 @@
 name: Build release APK
 
+# Native Android build + upload to BrowserStack App Automate.
+# Runs when a `feat(dev): ...` PR from pr/workflow is merged into main, or on demand.
 on:
   pull_request:
     types: [closed]
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: build-apk
   cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: frontend
 
 jobs:
   build:
@@ -15,17 +25,19 @@ jobs:
       bs_url: ${{ steps.appautomate.outputs.bs_url }}
       custom_id: ${{ steps.appautomate.outputs.custom_id }}
       apk_name: ${{ steps.apk.outputs.name }}
-    # Only when: PR was MERGED, from branch pr/workflow, and title starts with "feat(dev): "
+    # PR trigger: only a MERGED PR from pr/workflow whose title starts with "feat(dev): ".
+    # Manual runs always go ahead.
     if: >-
-      github.event.pull_request.merged == true &&
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
       github.event.pull_request.head.ref == 'pr/workflow' &&
-      startsWith(github.event.pull_request.title, 'feat(dev): ')
+      startsWith(github.event.pull_request.title, 'feat(dev): '))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       # Ubuntu runners already include the Android SDK; pin JDK 17 (cached, fast).
       - uses: actions/setup-java@v4
@@ -37,6 +49,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install JS dependencies
         run: npm ci
@@ -64,21 +77,23 @@ jobs:
             echo "EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET=$EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET"
           } > .env
 
-      # /android is git-ignored (generated), so regenerate it.
+      # /android is git-ignored (generated), so regenerate it. The
+      # withNetworkSecurityConfig plugin adds network_security_config.xml so
+      # BrowserStack network logs work.
       - name: Expo prebuild (android)
         run: npx expo prebuild --platform android --no-install
 
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build release APK
-        working-directory: android
+        working-directory: frontend/android
         run: set -a && source ../.env && set +a && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
 
       - name: Rename APK
         id: apk
         run: |
           SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
-          NAME="BStackBank-2.0.1-${{ github.event.pull_request.number }}-$(date +%Y%m%d-%H%M).apk"
+          NAME="BStackBank-2.0.1-${{ github.event.pull_request.number || github.run_number }}-$(date +%Y%m%d-%H%M).apk"
           cp "$SRC" "$NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
@@ -96,34 +111,8 @@ jobs:
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: node scripts/upload-to-drive.js "${{ steps.apk.outputs.name }}"
 
-      # Handoff for the exploration flow: BS app id + feature context from the repo.
-      - name: Write handoff file
-        env:
-          BS_URL: ${{ steps.appautomate.outputs.bs_url }}
-          CUSTOM_ID: ${{ steps.appautomate.outputs.custom_id }}
-          APK_NAME: ${{ steps.apk.outputs.name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-        run: |
-          mkdir -p handoff
-          cp .github/tc-context/feature-context.md handoff/feature-context.md
-          node -e '
-          const fs=require("fs"), e=process.env;
-          fs.writeFileSync("handoff/handoff.json", JSON.stringify({
-            bs_url:e.BS_URL, custom_id:e.CUSTOM_ID, apk_name:e.APK_NAME,
-            pr_number:e.PR_NUMBER, pr_title:e.PR_TITLE, sha:e.MERGE_SHA
-          },null,2)+"\n");'
-          cat handoff/handoff.json
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tc-handoff
-          path: handoff/
-          retention-days: 7
-
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.apk.outputs.name }}
-          path: ${{ steps.apk.outputs.name }}
+          path: frontend/${{ steps.apk.outputs.name }}
           retention-days: 7
