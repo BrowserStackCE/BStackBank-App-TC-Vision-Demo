@@ -19,6 +19,9 @@ TITLE="${PREFIX}${MSG}"
 
 command -v gh >/dev/null || { echo "gh CLI required"; exit 1; }
 
+# Every run appends one line to trigger.txt, so there is always a change to commit.
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)  $TITLE" >> trigger.txt
+
 git fetch origin --prune
 
 # If an OPEN PR already exists for this branch, just add the commit to it.
