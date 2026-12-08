@@ -15,8 +15,12 @@ const pushTokenRoutes = require("./routes/push-tokens");
 const avatarRoutes = require("./routes/avatar");
 const receiptRoutes = require("./routes/receipt");
 const paymentRoutes = require("./routes/payments");
+const { apiLimiter } = require("./middleware/rate-limit");
 
 const app = express();
+// Render (and most hosts) terminate TLS behind one proxy; trust it so rate
+// limiting keys on the real client IP instead of the proxy's.
+app.set("trust proxy", 1);
 // The website (a different origin) calls this same server, so CORS stays open for it.
 app.use(cors());
 // Large enough for a base64 profile photo (see MAX_IMAGE_CHARS in routes/avatar.js)
@@ -31,17 +35,17 @@ app.get("/health", (req, res) =>
   res.json({ status: "ok", uptime: process.uptime() }),
 );
 
-app.use("/auth", authRoutes);
-app.use("/account/avatar", avatarRoutes);
-app.use("/account", accountRoutes);
-app.use("/transactions", transactionRoutes);
-app.use("/cards", cardRoutes);
-app.use("/users", userRoutes);
-app.use("/shop/orders", receiptRoutes);
-app.use("/shop", shopRoutes);
-app.use("/messages", messageRoutes);
-app.use("/push-tokens", pushTokenRoutes);
-app.use("/payments", paymentRoutes);
+app.use("/auth", apiLimiter, authRoutes);
+app.use("/account/avatar", apiLimiter, avatarRoutes);
+app.use("/account", apiLimiter, accountRoutes);
+app.use("/transactions", apiLimiter, transactionRoutes);
+app.use("/cards", apiLimiter, cardRoutes);
+app.use("/users", apiLimiter, userRoutes);
+app.use("/shop/orders", apiLimiter, receiptRoutes);
+app.use("/shop", apiLimiter, shopRoutes);
+app.use("/messages", apiLimiter, messageRoutes);
+app.use("/push-tokens", apiLimiter, pushTokenRoutes);
+app.use("/payments", apiLimiter, paymentRoutes);
 
 // ── Stripe Payment Sheet ─────────────────────────────────────────────────────
 app.post("/payment-sheet", async (req, res) => {

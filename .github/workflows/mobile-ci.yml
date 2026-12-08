@@ -107,6 +107,18 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Maven Central / Gradle plugin portal occasionally answer 429 (rate limit)
+      # from shared CI runners. Retry the whole build a few times with a pause; a
+      # real compile error fails every attempt, so genuine failures still fail.
       - name: Build debug APK
         working-directory: frontend/android
-        run: ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon
+        run: |
+          for attempt in 1 2 3; do
+            echo "Gradle attempt $attempt of 3"
+            if ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && { echo "Build failed; retrying in 60s"; sleep 60; }
+          done
+          echo "::error::Gradle build failed after 3 attempts"
+          exit 1
