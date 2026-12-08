@@ -1,61 +1,18 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
-
-# dependencies
-node_modules/
-
-# Expo
-.expo/
-dist/
-web-build/
-expo-env.d.ts
-
-# Native
-.kotlin/
-*.orig.*
-*.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision
-
-# Metro
-.metro-health-check*
-
-# debug
-npm-debug.*
-yarn-debug.*
-yarn-error.*
-
-# macOS
+# macOS / editors
 .DS_Store
-*.pem
+.vscode/
 
-# local env files
-.env*.local
-
-# typescript
-*.tsbuildinfo
-
-app-example
-
-# generated native folders
-/ios
-/android
-
+# Local env files and secrets (never commit)
 .env
+.env.*
+!.env.example
+*.pem
 
 # Test Companion onboarding (local, per-machine)
 .test-companion/
 
+# Firebase admin credentials
+yash-demo-banking-app-firebase-adminsdk-*.json
 
-yash-demo-banking-app-firebase-adminsdk-fbsvc-a1594354a1.json
-
-# Firebase / Google config (contains API keys — inject at build time via EAS Secrets)
-# google-services.json
-GoogleService-Info.plist
-
+# Misc
 plan.md
-
-# Local Cloudflare/wrangler secrets (never commit)
-slack-relay/.dev.vars
-slack-relay/.env

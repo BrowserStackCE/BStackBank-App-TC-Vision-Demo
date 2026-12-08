@@ -1,0 +1,5 @@
+node_modules/
+.env
+.env.*
+!.env.example
+yash-demo-banking-app-firebase-adminsdk-*.json
