@@ -143,7 +143,14 @@ async function main() {
   const same = existing.find((f) => f.name === name);
   if (same) {
     console.log(`Skipped: "${name}" is already in the Drive folder (id: ${same.id}).`);
-    setOutputs({ drive_action: 'skipped', drive_file_id: same.id, drive_link: same.webViewLink || '' });
+    setOutputs({
+      drive_action: 'skipped',
+      drive_file_id: same.id,
+      drive_link: same.webViewLink || '',
+      drive_added: '',
+      drive_deleted: '',
+      drive_kept: same.name,
+    });
     return;
   }
 
@@ -152,14 +159,21 @@ async function main() {
   if (out.webViewLink) console.log(out.webViewLink);
 
   // Only after the new file is safely there: remove every older APK.
-  let removed = 0;
+  const deleted = [];
   for (const old of existing) {
     await deleteFile(token, old.id);
-    removed += 1;
+    deleted.push(old.name);
     console.log(`Deleted older APK: ${old.name}`);
   }
-  console.log(`Drive folder now holds 1 APK (removed ${removed}).`);
-  setOutputs({ drive_action: 'uploaded', drive_file_id: out.id, drive_link: out.webViewLink || '' });
+  console.log(`Drive folder now holds 1 APK (removed ${deleted.length}).`);
+  setOutputs({
+    drive_action: 'uploaded',
+    drive_file_id: out.id,
+    drive_link: out.webViewLink || '',
+    drive_added: out.name,
+    drive_deleted: deleted.join(', '),
+    drive_kept: out.name,
+  });
 }
 
 // Only DriveError messages (fixed text, no secrets) are printed. Anything else, such as a

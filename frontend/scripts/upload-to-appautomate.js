@@ -40,6 +40,24 @@ async function main() {
   const decision = decideUpload(version, uploads);
   console.log(`Upload decision: ${decision.reason}`);
 
+  // What was the last file stored under this custom id before this run?
+  const previous = uploads[0] || null;
+  const previousVersion = (previous && previous.app_version) || '';
+  const previousName = (previous && previous.app_name) || '';
+  const previousUploadedAt = (previous && previous.uploaded_at) || '';
+  const previousUrl = (previous && previous.app_url) || '';
+  if (previous) {
+    console.log(
+      `Last file on BrowserStack: ${previousName || '(unnamed)'} v${previousVersion || '?'} uploaded ${previousUploadedAt || '?'} (${previousUrl})`,
+    );
+  } else {
+    console.log('Last file on BrowserStack: none (first upload for this custom id)');
+  }
+  const versionChanged = !previous || previousVersion !== version;
+  console.log(
+    `Version changed: ${versionChanged ? `yes (${previousVersion || 'none'} -> ${version})` : `no (${version})`}`,
+  );
+
   let out;
   let action;
   if (decision.upload) {
@@ -67,7 +85,8 @@ async function main() {
   if (process.env.GITHUB_OUTPUT) {
     fs.appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `bs_url=${out.app_url}\ncustom_id=${out.custom_id || customId}\nshareable_id=${out.shareable_id || ''}\nbs_action=${action}\napp_version=${version}\n`,
+      `bs_url=${out.app_url}\ncustom_id=${out.custom_id || customId}\nshareable_id=${out.shareable_id || ''}\nbs_action=${action}\napp_version=${version}\n` +
+        `bs_prev_name=${previousName}\nbs_prev_version=${previousVersion}\nbs_prev_uploaded_at=${previousUploadedAt}\nbs_prev_url=${previousUrl}\nbs_version_changed=${versionChanged}\n`,
     );
   }
 }

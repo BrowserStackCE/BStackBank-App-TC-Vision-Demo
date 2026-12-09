@@ -26,6 +26,10 @@ jobs:
       bs_action: ${{ steps.appautomate.outputs.bs_action }}
       app_version: ${{ steps.version.outputs.version }}
       apk_name: ${{ steps.apk.outputs.name }}
+      apk_artifact: ${{ steps.apk.outputs.name }}
+      bs_version_changed: ${{ steps.appautomate.outputs.bs_version_changed }}
+      drive_action: ${{ steps.drive.outputs.drive_action }}
+      drive_link: ${{ steps.drive.outputs.drive_link }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -104,24 +108,53 @@ jobs:
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: node scripts/upload-to-drive.js "${{ steps.apk.outputs.name }}" "${{ steps.apk.outputs.name }}"
 
-      - name: Publish BrowserStack app id
+      - name: Publish upload summary
         env:
           BS_URL: ${{ steps.appautomate.outputs.bs_url }}
           BS_ACTION: ${{ steps.appautomate.outputs.bs_action }}
           CUSTOM_ID: ${{ steps.appautomate.outputs.custom_id }}
           VERSION: ${{ steps.version.outputs.version }}
+          APK_NAME: ${{ steps.apk.outputs.name }}
+          BS_PREV_NAME: ${{ steps.appautomate.outputs.bs_prev_name }}
+          BS_PREV_VERSION: ${{ steps.appautomate.outputs.bs_prev_version }}
+          BS_PREV_UPLOADED_AT: ${{ steps.appautomate.outputs.bs_prev_uploaded_at }}
+          BS_PREV_URL: ${{ steps.appautomate.outputs.bs_prev_url }}
+          BS_VERSION_CHANGED: ${{ steps.appautomate.outputs.bs_version_changed }}
           DRIVE_ACTION: ${{ steps.drive.outputs.drive_action }}
+          DRIVE_ADDED: ${{ steps.drive.outputs.drive_added }}
+          DRIVE_DELETED: ${{ steps.drive.outputs.drive_deleted }}
+          DRIVE_KEPT: ${{ steps.drive.outputs.drive_kept }}
+          DRIVE_LINK: ${{ steps.drive.outputs.drive_link }}
         run: |
           {
-            echo "### BrowserStack app"
+            echo "### Build"
             echo ""
             echo "| | |"
             echo "| --- | --- |"
+            echo "| APK (release) | \`$APK_NAME\` |"
+            echo "| Version | $VERSION |"
+            echo ""
+            echo "### BrowserStack App Automate"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Action | $BS_ACTION |"
             echo "| App id | \`$BS_URL\` |"
             echo "| Custom id | \`$CUSTOM_ID\` |"
-            echo "| Version | $VERSION |"
-            echo "| BrowserStack | $BS_ACTION |"
-            echo "| Google Drive | $DRIVE_ACTION |"
+            echo "| Version changed | $BS_VERSION_CHANGED (previous: ${BS_PREV_VERSION:-none} -> now: $VERSION) |"
+            echo "| Last file before this run | ${BS_PREV_NAME:-none} |"
+            echo "| Last file uploaded at | ${BS_PREV_UPLOADED_AT:-n/a} |"
+            echo "| Last file app id | \`${BS_PREV_URL:-n/a}\` |"
+            echo ""
+            echo "### Google Drive"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Action | $DRIVE_ACTION |"
+            echo "| Added | ${DRIVE_ADDED:-nothing} |"
+            echo "| Deleted | ${DRIVE_DELETED:-nothing} |"
+            echo "| Now in folder | ${DRIVE_KEPT:-n/a} |"
+            echo "| Link | ${DRIVE_LINK:-n/a} |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "BS_APP_ID=$BS_URL"
 
