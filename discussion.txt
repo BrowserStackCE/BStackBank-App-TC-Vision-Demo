@@ -1,0 +1,40 @@
+There is a new thing that I am proposing here
+
+Firstly the use case:
+
+- I want to demo self-healing, TC cli (on CI/CD) for the new feature that I will be adding to this codebase.
+- So there will be a commit which is the final commit of the up to date application - lets say that commit is production code for app - this is on main branch
+- now the new feature obv is in the pr/workflow branch, and then the pr will be made, which will trigger the workflows
+- now here there are 2 things, first is that the locators will change due to this new feature, code diff changes, existing test changes
+- to handle all this, after the APK is built, the next task is to spin up tc cli on the CI machine, so that it will do:
+- Requirement gathering from the code diff, some md/pdf files that I will add in the context folder
+- App Exploration - now the newly built app gets explored, based on the requirements gathered from all the sources above
+- Generating Test Cases - now based on the new feature and the code diff, new cases generated and added to TM
+- Updating Test Cases - now the existing test cases also change based on the new feature, in terms of the extra step, so update the relevant ones on TM
+- Re-iterations - I am thinking of having something where if I am not satisfied with the test cases, will give a instruction (bcos this is a CLI tool that is running on the CI, I cannot directly give the instruction about it, suggest a best way to do it where I give it changing instructions and it does that for me)
+- Add / Update on TMv - now these are the final test cases that are getting updated to the TM, so I just accept or deny on the workflow for this step and then we move on to the next workflow for automating the scripts for which I have a diff repo
+
+
+So this is the use case that I want to cater to.
+
+Now the very first thing is, you have to go to the main and make a final commit that this is the final app that is there - keep the commit professional or I can make it give me the commit I will do it
+
+
+And 2ndly then you have to write the workflow
+
+it can contain multiple jobs, that is totally fine, I want it to be as separate (but connected) like it looks in a production setup
+you can refer the exploration workflow files for commit id: 1af84b112f0752b20c607a63845f50d001965830
+and understand how it worked the projects and secrets and all are already there, forget slack and all, find out a way to inform in the workflow that can be validated or something or rejected then moves with the instruction to re update and the CI machine session of TC is on
+
+make sure to install the latest version of TC cli and not the one that is pinned that might be old
+
+the steps work
+the apk builds
+then the workflow that I am talking about starts
+multiple steps, jobs, etc
+
+it waits for my validations and then proceeds
+the context is not lost across jobs or across the flow so that there is no new machine that is spinning up
+
+
+

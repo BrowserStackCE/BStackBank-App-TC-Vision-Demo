@@ -1,0 +1,35 @@
+# TC PR pipeline
+
+Workflow: `.github/workflows/tc-pr-pipeline.yml`. Starts on a PR to `main` (frontend / context changes) or manually with a PR number.
+
+| Job        | What it does                                                                                                                                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build`    | Builds the release APK, uploads it to BrowserStack as `BStackBankPR<n>`.                                                                                                                                                                  |
+| `tc-cases` | One runner for all of Test Companion: installs the **latest** `tc`, gathers requirements (PR diff, PR text, files in `.github/tc-context/`), explores the new build, prepares new cases and updates to existing ones, then waits for you. |
+| `handoff`  | Runs only after approval; summary for the automation repo.                                                                                                                                                                                |
+
+Cases stay pending (nothing in Test Management) until you approve.
+
+## Steering from the PR
+
+Comment on the PR (write access required):
+
+- `/tc approve`: save new cases and apply updates in Test Management.
+- `/tc revise <instruction>`: the same agent task is resumed on the same machine and changes the cases, then asks again (max 5 rounds).
+- `/tc reject`: stop, nothing written.
+
+No answer within 120 min ends the run with nothing written.
+
+## Why one `tc-cases` job
+
+Separate jobs get separate machines, which would lose the tc install, login, task and device context. Stages are steps in one job instead.
+
+## Baseline (do this yourself on main)
+
+```bash
+git checkout main && git pull
+git tag -a prod-baseline -m "Production baseline: final up-to-date app before the new feature"
+git push origin prod-baseline
+```
+
+Or, as a commit: `git commit --allow-empty -m "chore(repo): mark production baseline before new feature"`.
