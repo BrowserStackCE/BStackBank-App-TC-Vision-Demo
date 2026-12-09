@@ -129,7 +129,11 @@ function setOutputs(values) {
 }
 
 async function main() {
-  const [file, remoteName] = process.argv.slice(2);
+  // Usage: node scripts/upload-to-drive.js <apk> [remoteName] [--always]
+  //   --always  replace the APK in the folder on every run, even when the same name is already there.
+  const args = process.argv.slice(2);
+  const always = args.includes('--always');
+  const [file, remoteName] = args.filter((a) => a !== '--always');
   if (!file || !fs.existsSync(file)) throw new DriveError('The APK file to upload was not found.');
   const folderId = (process.env.GDRIVE_FOLDER_ID || '').trim().replace(/^['"]|['"]$/g, '');
   if (!folderId) throw new DriveError('GDRIVE_FOLDER_ID is not set.');
@@ -141,7 +145,7 @@ async function main() {
   const existing = await listApks(token, folderId);
 
   const same = existing.find((f) => f.name === name);
-  if (same) {
+  if (same && !always) {
     console.log(`Skipped: "${name}" is already in the Drive folder (id: ${same.id}).`);
     setOutputs({
       drive_action: 'skipped',

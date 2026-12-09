@@ -69,11 +69,19 @@ jobs:
     needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Builds the same release APK that ships (not a debug build) so the testing
-    # workflow can run against the real thing. It is kept as an artifact and the
-    # BrowserStack/Drive upload itself still lives in build-apk.yml.
+    # Builds the same release APK that ships (not a debug build). It is uploaded to
+    # Google Drive (always replaced) and to BrowserStack App Automate (new upload only
+    # when the app version changes). The bs:// id is exposed as a job output for the
+    # testing workflow in the other repo; the APK artifact is only a backup copy.
     outputs:
       apk_artifact: bstackbank-release-apk
+      bs_url: ${{ steps.appautomate.outputs.bs_url }}
+      custom_id: ${{ steps.appautomate.outputs.custom_id }}
+      bs_action: ${{ steps.appautomate.outputs.bs_action }}
+      bs_version_changed: ${{ steps.appautomate.outputs.bs_version_changed }}
+      app_version: ${{ steps.version.outputs.version }}
+      drive_action: ${{ steps.drive.outputs.drive_action }}
+      drive_link: ${{ steps.drive.outputs.drive_link }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -134,9 +142,86 @@ jobs:
           echo "::error::Gradle build failed after 3 attempts"
           exit 1
 
-      - name: Upload release APK artifact (for the testing workflow)
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(node -e "const {readAppVersion}=require('./scripts/lib/upload-decision');console.log(readAppVersion(require('./app.json')))")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Rename APK
+        id: apk
+        run: |
+          SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          NAME="BStackBank-${{ steps.version.outputs.version }}.apk"
+          cp "$SRC" "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      # Uploads only when this version is not on BrowserStack yet; otherwise reuses the existing bs:// id.
+      - name: Upload APK to BrowserStack App Automate (only if version is new)
+        id: appautomate
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+        run: node scripts/upload-to-appautomate.js "${{ steps.apk.outputs.name }}" "BStackBankLatest" "${{ steps.version.outputs.version }}"
+
+      # Always replaces the APK in the Drive folder, even when the version is unchanged.
+      - name: Upload APK to Google Drive (always replace)
+        id: drive
+        env:
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: node scripts/upload-to-drive.js "${{ steps.apk.outputs.name }}" "${{ steps.apk.outputs.name }}" --always
+
+      - name: Publish upload summary
+        env:
+          BS_URL: ${{ steps.appautomate.outputs.bs_url }}
+          BS_ACTION: ${{ steps.appautomate.outputs.bs_action }}
+          CUSTOM_ID: ${{ steps.appautomate.outputs.custom_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+          APK_NAME: ${{ steps.apk.outputs.name }}
+          BS_PREV_NAME: ${{ steps.appautomate.outputs.bs_prev_name }}
+          BS_PREV_VERSION: ${{ steps.appautomate.outputs.bs_prev_version }}
+          BS_PREV_UPLOADED_AT: ${{ steps.appautomate.outputs.bs_prev_uploaded_at }}
+          BS_VERSION_CHANGED: ${{ steps.appautomate.outputs.bs_version_changed }}
+          DRIVE_ACTION: ${{ steps.drive.outputs.drive_action }}
+          DRIVE_ADDED: ${{ steps.drive.outputs.drive_added }}
+          DRIVE_DELETED: ${{ steps.drive.outputs.drive_deleted }}
+          DRIVE_KEPT: ${{ steps.drive.outputs.drive_kept }}
+          DRIVE_LINK: ${{ steps.drive.outputs.drive_link }}
+        run: |
+          {
+            echo "### Build"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| APK (release) | \`$APK_NAME\` |"
+            echo "| Version | $VERSION |"
+            echo ""
+            echo "### BrowserStack App Automate (id shared with the testing workflow)"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Action | $BS_ACTION |"
+            echo "| BS app id | \`$BS_URL\` |"
+            echo "| Custom id | \`$CUSTOM_ID\` |"
+            echo "| Version changed | $BS_VERSION_CHANGED (previous: ${BS_PREV_VERSION:-none} -> now: $VERSION) |"
+            echo "| Last file before this run | ${BS_PREV_NAME:-none} (uploaded ${BS_PREV_UPLOADED_AT:-n/a}) |"
+            echo ""
+            echo "### Google Drive"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Action | $DRIVE_ACTION |"
+            echo "| Added | ${DRIVE_ADDED:-nothing} |"
+            echo "| Deleted | ${DRIVE_DELETED:-nothing} |"
+            echo "| Now in folder | ${DRIVE_KEPT:-n/a} |"
+            echo "| Link | ${DRIVE_LINK:-n/a} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "BS_APP_ID=$BS_URL"
+
+      - name: Upload release APK artifact (backup copy)
         uses: actions/upload-artifact@v4
         with:
           name: bstackbank-release-apk
-          path: frontend/android/app/build/outputs/apk/release/*.apk
+          path: frontend/${{ steps.apk.outputs.name }}
           retention-days: 7
