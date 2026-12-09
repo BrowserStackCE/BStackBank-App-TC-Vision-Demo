@@ -14,7 +14,7 @@ cd backend && npm install && cp .env.example .env    # fill in .env
 npm run dev
 ```
 
-The app calls the API at `EXPO_PUBLIC_API_URL` (default `https://bs-banking-app.onrender.com`).
+The app calls the API at `EXPO_PUBLIC_API_URL`.
 
 ## Check your code
 
@@ -52,7 +52,3 @@ To ship a new build, change `expo.version` in `frontend/app.json` (for example `
 
 Secrets used (repo Settings, Secrets): `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY`, `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_STRIPE_PK`, `EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME`, `EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET`. Optional: `GDRIVE_SERVICE_ACCOUNT_JSON`, `GDRIVE_FOLDER_ID`.
 
-## Good to know
-
-- **Test vs production:** the app and API use whatever environment values they are built or deployed with. See [docs/environments.md](docs/environments.md).
-- **BrowserStack network logs:** `frontend/plugins/withNetworkSecurityConfig.js` makes the app trust BrowserStack's certificate. Rebuild the APK to pick it up.
