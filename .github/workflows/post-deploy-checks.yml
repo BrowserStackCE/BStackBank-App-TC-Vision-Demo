@@ -4,11 +4,6 @@ name: Post-deployment checks
 # - After "Build release APK" finishes: confirms the APK is on App Automate.
 # - On demand / nightly: confirms the backend is healthy and the API answers.
 on:
-  workflow_run:
-    workflows: ['Build release APK']
-    types: [completed]
-  schedule:
-    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       api_url:
@@ -72,9 +67,6 @@ jobs:
   verify-apk-upload:
     name: Verify APK on BrowserStack
     # Only after a successful APK build (or when run by hand).
-    if: >-
-      github.event_name != 'schedule' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -98,23 +90,21 @@ jobs:
           echo "bs_url=$BS_URL" >> "$GITHUB_OUTPUT"
           echo "BrowserStack app: $BS_URL"
 
-      - name: Confirm the app was uploaded recently
+      # A build only uploads when the version is new, so "uploaded recently" is the
+      # wrong test. Instead: the version in app.json must exist on BrowserStack.
+      - name: Confirm app.json's version is on BrowserStack
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
-          RUN_EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           curl -fsS -u "$BROWSERSTACK_USERNAME:$BROWSERSTACK_ACCESS_KEY" \
             "https://api-cloud.browserstack.com/app-automate/recent_apps/BStackBankLatest" > apps.json
           node -e '
+            const { readAppVersion, decideUpload } = require("./frontend/scripts/lib/upload-decision");
+            const version = readAppVersion(require("./frontend/app.json"));
             const apps = JSON.parse(require("fs").readFileSync("apps.json", "utf8"));
-            const list = Array.isArray(apps) ? apps : [];
-            if (!list.length) { console.error("No BStackBankLatest upload found"); process.exit(1); }
-            const latest = list[0];
-            console.log("Latest upload:", latest.app_name, latest.app_url, latest.uploaded_at);
-            if (process.env.RUN_EVENT === "workflow_run") {
-              const ageMin = (Date.now() - new Date(latest.uploaded_at).getTime()) / 60000;
-              if (ageMin > 30) { console.error(`Latest upload is ${Math.round(ageMin)} min old; expected a fresh build`); process.exit(1); }
-            }
+            const { upload, existing } = decideUpload(version, apps);
+            if (upload) { console.error(`Version ${version} is not on BrowserStack. Run "Build release APK".`); process.exit(1); }
+            console.log(`Version ${version} is on BrowserStack: ${existing.app_url} (uploaded ${existing.uploaded_at})`);
           '

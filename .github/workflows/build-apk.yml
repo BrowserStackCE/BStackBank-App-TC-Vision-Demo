@@ -1,11 +1,10 @@
 name: Build release APK
 
-# Native Android build + upload to BrowserStack App Automate.
-# Runs when a `feat(dev): ...` PR from pr/workflow is merged into main, or on demand.
+# Native Android build. Run it from the Actions tab (Run workflow).
+# The APK is always built, but it is uploaded to BrowserStack and Google Drive
+# only when the version in frontend/app.json is new. The BrowserStack app id
+# (bs://...) is published as this workflow's output and in the run summary.
 on:
-  pull_request:
-    types: [closed]
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -24,20 +23,13 @@ jobs:
     outputs:
       bs_url: ${{ steps.appautomate.outputs.bs_url }}
       custom_id: ${{ steps.appautomate.outputs.custom_id }}
+      bs_action: ${{ steps.appautomate.outputs.bs_action }}
+      app_version: ${{ steps.version.outputs.version }}
       apk_name: ${{ steps.apk.outputs.name }}
-    # PR trigger: only a MERGED PR from pr/workflow whose title starts with "feat(dev): ".
-    # Manual runs always go ahead.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.merged == true &&
-      github.event.pull_request.head.ref == 'pr/workflow' &&
-      startsWith(github.event.pull_request.title, 'feat(dev): '))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       # Ubuntu runners already include the Android SDK; pin JDK 17 (cached, fast).
       - uses: actions/setup-java@v4
@@ -54,14 +46,13 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
-      - name: Bump app version to 2.0.1
+      # The version comes from app.json, so changing it there is what makes a new upload.
+      - name: Read app version
+        id: version
         run: |
-          node -e "
-          const fs=require('fs');
-          const j=JSON.parse(fs.readFileSync('app.json','utf8'));
-          j.expo.version='2.0.1';
-          fs.writeFileSync('app.json',JSON.stringify(j,null,2)+'\n');
-          console.log('version ->', j.expo.version);"
+          VERSION=$(node -e "const {readAppVersion}=require('./scripts/lib/upload-decision');console.log(readAppVersion(require('./app.json')))")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION"
 
       - name: Create .env from secrets
         env:
@@ -89,27 +80,50 @@ jobs:
         working-directory: frontend/android
         run: set -a && source ../.env && set +a && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
 
+      # One stable name per version: the Drive step uses it to tell "already uploaded".
       - name: Rename APK
         id: apk
         run: |
           SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
-          NAME="BStackBank-2.0.1-${{ github.event.pull_request.number || github.run_number }}-$(date +%Y%m%d-%H%M).apk"
+          NAME="BStackBank-${{ steps.version.outputs.version }}.apk"
           cp "$SRC" "$NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
-      # Stable custom id: re-uploads keep the same name, so later flows can always find the latest build.
-      - name: Upload APK to BrowserStack App Automate
+      - name: Upload APK to BrowserStack App Automate (only if version is new)
         id: appautomate
         env:
           BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
           BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
-        run: node scripts/upload-to-appautomate.js "${{ steps.apk.outputs.name }}" "BStackBankLatest"
+        run: node scripts/upload-to-appautomate.js "${{ steps.apk.outputs.name }}" "BStackBankLatest" "${{ steps.version.outputs.version }}"
 
-      - name: Upload APK to Google Drive
+      # Skips when this version is already in the folder; otherwise uploads it and deletes the older APKs.
+      - name: Upload APK to Google Drive (only if version is new)
+        id: drive
         env:
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
-        run: node scripts/upload-to-drive.js "${{ steps.apk.outputs.name }}"
+        run: node scripts/upload-to-drive.js "${{ steps.apk.outputs.name }}" "${{ steps.apk.outputs.name }}"
+
+      - name: Publish BrowserStack app id
+        env:
+          BS_URL: ${{ steps.appautomate.outputs.bs_url }}
+          BS_ACTION: ${{ steps.appautomate.outputs.bs_action }}
+          CUSTOM_ID: ${{ steps.appautomate.outputs.custom_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DRIVE_ACTION: ${{ steps.drive.outputs.drive_action }}
+        run: |
+          {
+            echo "### BrowserStack app"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| App id | \`$BS_URL\` |"
+            echo "| Custom id | \`$CUSTOM_ID\` |"
+            echo "| Version | $VERSION |"
+            echo "| BrowserStack | $BS_ACTION |"
+            echo "| Google Drive | $DRIVE_ACTION |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "BS_APP_ID=$BS_URL"
 
       - uses: actions/upload-artifact@v4
         with:

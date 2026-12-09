@@ -1,26 +1,22 @@
 #!/usr/bin/env bash
-# Usage: ./scripts/make-pr.sh "your commit message"
-# Commits your current changes to branch pr/workflow as "feat(dev): <message>" and opens a PR to main.
+# Usage: ./scripts/make-pr.sh "type(scope): message"      e.g. "feat(app): add card freeze"
+# Commits your current changes to branch pr/workflow with that title and opens a PR to main.
+# The title must be a Conventional Commit (see scripts/check-commit-title.js).
 # Safe to run repeatedly: pr/workflow is always rebuilt from the latest origin/main,
 # so leftovers from previously merged PRs never conflict.
 set -euo pipefail
 
 BRANCH="pr/workflow"
 BASE="main"
-PREFIX="feat(dev): "
-
-MSG="${*:-}"
-if [ -z "$MSG" ]; then
-  read -r -p "Commit message: " MSG
+TITLE="${*:-}"
+if [ -z "$TITLE" ]; then
+  read -r -p "Commit title (type(scope): message): " TITLE
 fi
-[ -z "$MSG" ] && { echo "Commit message required"; exit 1; }
-MSG="${MSG#"$PREFIX"}"        # avoid double prefix
-TITLE="${PREFIX}${MSG}"
+[ -z "$TITLE" ] && { echo "Commit title required"; exit 1; }
 
 command -v gh >/dev/null || { echo "gh CLI required"; exit 1; }
-
-# Every run appends one line to trigger.txt, so there is always a change to commit.
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)  $TITLE" >> trigger.txt
+command -v node >/dev/null || { echo "node required"; exit 1; }
+node "$(dirname "$0")/check-commit-title.js" "$TITLE"
 
 git fetch origin --prune
 
@@ -38,7 +34,6 @@ if [ -n "$OPEN_PR" ]; then
   git diff --cached --quiet || git commit -m "$TITLE"
   git push origin "$BRANCH"
   echo "Open PR updated: $OPEN_PR"
-  echo "Note: the PR title must still start with '$PREFIX' to trigger the build."
   exit 0
 fi
 

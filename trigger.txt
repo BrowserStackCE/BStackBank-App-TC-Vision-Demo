@@ -1,2 +1,0 @@
-Each line below is one trigger of the build workflow. Do not edit by hand; run ./scripts/make-pr.sh.
-2026-12-08T20:11:35Z  feat(dev): add trigger.txt and simplify README
