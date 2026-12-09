@@ -213,13 +213,16 @@ jobs:
         timeout-minutes: 60
         run: |
           set -uo pipefail
-          FILES=()
+          # tc app generate has no attach flag, so the files are listed in the prompt by path
+          # and the agent reads them from the workspace (md / txt / pdf / screenshots).
+          FILE_LIST=""
           for f in tc-work/pr.diff tc-work/pr.stat tc-work/pr-description.md tc-work/context/*; do
-            [ -s "$f" ] && FILES+=(--file "$f")
+            [ -s "$f" ] && FILE_LIST="${FILE_LIST}
+          - ${f}"
           done
 
           PROMPT="You are validating a pull request for the BStack Bank Android app (package com.yash.bankingapp).
-          The attached files are: the PR code diff (pr.diff / pr.stat), the PR description, and any requirement documents.
+          Read these files first (paths are relative to the current directory). They are the PR code diff, the PR description, and the requirement documents and screenshots:${FILE_LIST}
 
           Do these in order:
           1. REQUIREMENTS: read the attachments and list what the new feature changes (screens, labels, flows, locators renamed or added).
@@ -232,8 +235,8 @@ jobs:
           # Retry only when the device session itself failed.
           for attempt in 1 2 3; do
             echo "=== Attempt $attempt ==="
-            tc run --app "$BS_URL" --platform android --no-repo --max-time 50m \
-              --yolo --json "${FILES[@]}" "$PROMPT" 2>&1 | tee "tc-work/explore-$attempt.log"
+            tc app generate --app "$BS_URL" --auto-grant-permissions \
+              --yolo --json "$PROMPT" 2>&1 | tee "tc-work/explore-$attempt.log"
             code=${PIPESTATUS[0]}
             if grep -qE 'Session liveness check failed|session crashed/terminated|No active Appium session|task_blocked|could not be started|no longer available on BrowserStack|not one of the devices provided' "tc-work/explore-$attempt.log"; then
               echo "Device session failed on attempt $attempt (exit $code)"
@@ -312,7 +315,16 @@ jobs:
         if: steps.review.outputs.decision == 'approve'
         run: |
           set -euo pipefail
-          tc tm review --approve --last-generated --all --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --json | tee tc-work/approved.json
+          # --approve needs explicit ids (--all cannot be combined with --last-generated), so
+          # take the ids of the pending cases from this run only.
+          PENDING_IDS="$(tc tm review --last-generated --json | node -p 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));(Array.isArray(d)?d:(d.cases||d.pending||d.testCases||[])).map(c=>c.id||c.identifier).filter(Boolean).join(" ")')"
+          echo "Pending ids to save: ${PENDING_IDS:-none}"
+          if [ -n "$PENDING_IDS" ]; then
+            # shellcheck disable=SC2086
+            tc tm review --approve $PENDING_IDS --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --json | tee tc-work/approved.json
+          else
+            echo "No pending new cases to save."
+          fi
           if [ -s tc-work/updates.yaml ]; then
             IDS="$(grep -oE 'TC-[0-9]+' tc-work/updates.yaml | sort -u | tr '\n' ' ')"
             # shellcheck disable=SC2086
