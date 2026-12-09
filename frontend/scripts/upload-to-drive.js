@@ -12,6 +12,11 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { Buffer } = require('buffer');
 
+// Error text can embed fragments of credentials or Google's raw response, so every
+// failure is a DriveError with a fixed, safe message. Nothing from the environment
+// or from a response body is ever logged.
+class DriveError extends Error {}
+
 const b64url = (b) => Buffer.from(b).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 
 // Accepts raw JSON, JSON wrapped in single/double quotes, or base64 of the JSON.
@@ -30,10 +35,8 @@ function parseServiceAccount(input) {
       if (sa.client_email && sa.private_key) return sa;
     } catch (_) {}
   }
-  throw new Error(
-    `GDRIVE_SERVICE_ACCOUNT_JSON could not be parsed (length ${s.length}, first char code ${
-      s ? s.charCodeAt(0) : 'none'
-    }). Paste the full service-account JSON file content as the secret, without extra quotes.`,
+  throw new DriveError(
+    'GDRIVE_SERVICE_ACCOUNT_JSON could not be parsed. Paste the full service-account JSON file content as the secret, without extra quotes.',
   );
 }
 
@@ -58,7 +61,7 @@ async function getToken(sa) {
       assertion: `${header}.${claim}.${b64url(sig)}`,
     }),
   });
-  if (!res.ok) throw new Error(`Token request failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw new DriveError(`Token request failed (HTTP ${res.status}). Check the service-account secret.`);
   return (await res.json()).access_token;
 }
 
@@ -76,7 +79,8 @@ async function listApks(token, folderId) {
   const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`Listing Drive folder failed: ${res.status} ${await res.text()}`);
+  if (!res.ok)
+    throw new DriveError(`Listing the Drive folder failed (HTTP ${res.status}). Check GDRIVE_FOLDER_ID and sharing.`);
   return (await res.json()).files || [];
 }
 
@@ -85,7 +89,7 @@ async function deleteFile(token, id) {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok && res.status !== 404) throw new Error(`Delete ${id} failed: ${res.status} ${await res.text()}`);
+  if (!res.ok && res.status !== 404) throw new DriveError(`Deleting an older APK failed (HTTP ${res.status}).`);
 }
 
 async function upload(token, folderId, file, name) {
@@ -110,7 +114,7 @@ async function upload(token, folderId, file, name) {
       body,
     },
   );
-  if (!res.ok) throw new Error(`Upload failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw new DriveError(`Upload failed (HTTP ${res.status}).`);
   return res.json();
 }
 
@@ -126,10 +130,10 @@ function setOutputs(values) {
 
 async function main() {
   const [file, remoteName] = process.argv.slice(2);
-  if (!file || !fs.existsSync(file)) throw new Error(`File not found: ${file}`);
+  if (!file || !fs.existsSync(file)) throw new DriveError('The APK file to upload was not found.');
   const folderId = (process.env.GDRIVE_FOLDER_ID || '').trim().replace(/^['"]|['"]$/g, '');
-  if (!folderId) throw new Error('GDRIVE_FOLDER_ID is not set');
-  if (!process.env.GDRIVE_SERVICE_ACCOUNT_JSON) throw new Error('GDRIVE_SERVICE_ACCOUNT_JSON is not set');
+  if (!folderId) throw new DriveError('GDRIVE_FOLDER_ID is not set.');
+  if (!process.env.GDRIVE_SERVICE_ACCOUNT_JSON) throw new DriveError('GDRIVE_SERVICE_ACCOUNT_JSON is not set.');
   const sa = parseServiceAccount(process.env.GDRIVE_SERVICE_ACCOUNT_JSON);
 
   const token = await getToken(sa);
@@ -158,7 +162,10 @@ async function main() {
   setOutputs({ drive_action: 'uploaded', drive_file_id: out.id, drive_link: out.webViewLink || '' });
 }
 
+// Only DriveError messages (fixed text, no secrets) are printed. Anything else, such as a
+// network or parsing failure whose text could include sensitive data, is reduced to one line.
 main().catch((e) => {
-  console.error(e.message);
+  const reason = e instanceof DriveError ? e.message : 'Unexpected error talking to Google Drive (details withheld).';
+  console.error(`Drive step failed: ${reason}`);
   process.exit(1);
 });

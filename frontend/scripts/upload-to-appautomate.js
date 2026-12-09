@@ -13,15 +13,19 @@ const fs = require('fs');
 const { Buffer } = require('buffer');
 const { decideUpload } = require('./lib/upload-decision');
 
+// Only these fixed-text errors are ever printed; response bodies and credentials never are.
+class UploadError extends Error {}
+
 async function main() {
   const [file, customId, version] = process.argv.slice(2);
-  if (!file || !fs.existsSync(file)) throw new Error(`APK not found: ${file}`);
+  if (!file || !fs.existsSync(file)) throw new UploadError('APK file not found.');
   if (!customId || !/^[A-Za-z0-9_-]+$/.test(customId))
-    throw new Error('customId is required and may only contain letters, digits, _ and -');
-  if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('version is required and must look like 1.2.3');
+    throw new UploadError('customId is required and may only contain letters, digits, _ and -');
+  if (!version || !/^\d+\.\d+\.\d+$/.test(version))
+    throw new UploadError('version is required and must look like 1.2.3');
   const user = process.env.BROWSERSTACK_USERNAME;
   const key = process.env.BROWSERSTACK_ACCESS_KEY;
-  if (!user || !key) throw new Error('BROWSERSTACK_USERNAME / BROWSERSTACK_ACCESS_KEY not set');
+  if (!user || !key) throw new UploadError('BROWSERSTACK_USERNAME / BROWSERSTACK_ACCESS_KEY not set');
   const auth = 'Basic ' + Buffer.from(`${user}:${key}`).toString('base64');
 
   // What is already stored under this custom id?
@@ -31,7 +35,7 @@ async function main() {
   );
   let uploads = [];
   if (listRes.ok) uploads = await listRes.json();
-  else if (listRes.status !== 404) throw new Error(`Lookup failed: ${listRes.status} ${await listRes.text()}`);
+  else if (listRes.status !== 404) throw new UploadError(`Lookup failed (HTTP ${listRes.status}).`);
 
   const decision = decideUpload(version, uploads);
   console.log(`Upload decision: ${decision.reason}`);
@@ -47,10 +51,9 @@ async function main() {
       headers: { Authorization: auth },
       body: form,
     });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`App Automate upload failed: ${res.status} ${text}`);
-    out = JSON.parse(text);
-    if (!out.app_url) throw new Error(`No app_url in response: ${text}`);
+    if (!res.ok) throw new UploadError(`App Automate upload failed (HTTP ${res.status}).`);
+    out = await res.json();
+    if (!out.app_url) throw new UploadError('App Automate response had no app_url.');
     action = 'uploaded';
     console.log(`Uploaded to App Automate: ${out.app_url} (custom_id: ${out.custom_id})`);
   } else {
@@ -70,6 +73,8 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e.message);
+  console.error(
+    e instanceof UploadError ? e.message : 'Unexpected error during the App Automate upload (details withheld).',
+  );
   process.exit(1);
 });
