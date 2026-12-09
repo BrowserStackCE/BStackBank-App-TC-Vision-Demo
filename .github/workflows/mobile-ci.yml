@@ -1,11 +1,7 @@
 name: Mobile CI
 
+# Runs on pull requests only (nothing runs automatically on main).
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'frontend/**'
-      - '.github/workflows/mobile-ci.yml'
   pull_request:
     paths:
       - 'frontend/**'

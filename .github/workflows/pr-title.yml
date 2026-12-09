@@ -1,0 +1,30 @@
+name: PR title
+
+# Standard commit format: every PR title must follow Conventional Commits,
+# e.g. `feat(app): add card freeze` or `fix(api): reject empty transfer`.
+# Merging with "Merge commit" keeps the PR title as the history entry.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    name: Conventional commit title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/check-commit-title.js "$PR_TITLE"

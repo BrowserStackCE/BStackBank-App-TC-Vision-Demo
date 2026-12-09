@@ -1,11 +1,7 @@
 name: Backend CI
 
+# Runs on pull requests only (nothing runs automatically on main).
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'backend/**'
-      - '.github/workflows/backend-ci.yml'
   pull_request:
     paths:
       - 'backend/**'
