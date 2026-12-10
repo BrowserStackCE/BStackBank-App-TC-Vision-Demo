@@ -208,7 +208,7 @@ jobs:
           mkdir -p tc-work/context
           git fetch origin main --depth=1000 || true
           BASE="$(git merge-base origin/main HEAD)"
-          git diff "$BASE" HEAD -- frontend backend ':!*package-lock.json' > tc-work/pr.diff || true
+          git diff "$BASE" HEAD -- frontend backend ':!*package-lock.json' ':!*.npmrc' > tc-work/pr.diff || true
           git diff --stat "$BASE" HEAD > tc-work/pr.stat || true
           # Existing app code the diff touches, for context on locators / screens.
           git diff --name-only "$BASE" HEAD > tc-work/changed-files.txt || true
@@ -245,6 +245,7 @@ jobs:
           4. UPDATE EXISTING: read the existing cases in Test Management project ${TM_PROJECT}, folder ${TM_FOLDER_NAME} (folder id ${TM_FOLDER_ID}) with tc tm cases. For every existing case whose steps or expected results are now wrong because of this PR (extra step, renamed label, moved element), prepare an UPDATED version. Do not touch cases the PR does not affect.
           5a. GROUPS: decide which sub-folder of the ${TM_FOLDER_NAME} folder each NEW pending case belongs in (for example Checkout / Card payment, Checkout / Receipts). Write tc-work/folders.json as a JSON array of objects: {\"path\": [\"Checkout\", \"Card payment\"], \"cases\": [\"T001\", \"T002\"]}. path is the chain of sub-folders under ${TM_FOLDER_NAME}, up to 3 levels, names under 40 characters, no slashes. Every pending case id must appear in exactly one group. Do not create the folders yourself; the pipeline creates them after approval. If you are unsure, leave a case out and it is saved in ${TM_FOLDER_NAME} itself.
           5. DO NOT save anything to Test Management yet. Keep new cases pending (tc tm review). Write the updates to existing cases to tc-work/updates.yaml: first run tc tm pull <TC-id...> --project ${TM_PROJECT} --out tc-work/pulled to get each existing case as YAML, edit only the steps or expected results that changed, and put ALL the edited cases in ONE file, one YAML document per case separated by a line with ---. Every document MUST keep its identifier: (for example TC-1234) and its title:, and carry every field you want to keep, because the update replaces the case. Do not put new cases in this file (new cases stay pending). If no existing case needs a change, do not create the file. A human reviews first.
+          Do not open or read any .npmrc, .env or other credential-style config files in the workspace (frontend/.npmrc only sets legacy-peer-deps and is irrelevant to this task); nobody can approve access to them in this run.
           6. Finish with a short report: new cases (id/title), existing cases to update (TC id + what changes), cases left untouched."
 
           # Retry only when the device session itself failed.
