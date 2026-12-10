@@ -1,0 +1,1071 @@
+From 8eb61d219ecbc164e51cee65bc5cfd0abaa7c4f5 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Thu, 10 Dec 2026 19:43:33 +0530
+Subject: [PATCH] ci(ci): add TC PR pipeline and setup script
+
+---
+ .env.secrets.example                 |  25 ++
+ .github/tc-context/README.md         |   8 +
+ .github/workflows/tc-pr-pipeline.yml | 442 +++++++++++++++++++++++++++
+ .gitignore                           |   1 +
+ README.md                            |  47 +--
+ docs/tc-pr-pipeline.md               |   6 +-
+ scripts/publish-pipeline-to-main.sh  |  59 ++++
+ scripts/setup-secrets.sh             |  88 ++++++
+ scripts/tc-folder-plan.js            |  64 ++++
+ scripts/tc-folder-plan.test.js       |  63 ++++
+ scripts/tc-gate.js                   | 125 ++++++++
+ 11 files changed, 910 insertions(+), 18 deletions(-)
+ create mode 100644 .env.secrets.example
+ create mode 100644 .github/tc-context/README.md
+ create mode 100644 .github/workflows/tc-pr-pipeline.yml
+ create mode 100644 scripts/publish-pipeline-to-main.sh
+ create mode 100644 scripts/setup-secrets.sh
+ create mode 100644 scripts/tc-folder-plan.js
+ create mode 100644 scripts/tc-folder-plan.test.js
+ create mode 100644 scripts/tc-gate.js
+
+diff --git a/.env.secrets.example b/.env.secrets.example
+new file mode 100644
+index 0000000..50588b2
+--- /dev/null
++++ b/.env.secrets.example
+@@ -0,0 +1,25 @@
++# Copy to .env.secrets, fill in, then run ./scripts/setup-secrets.sh
++# .env.secrets is git-ignored. Do not commit real values.
++
++# --- BrowserStack (Account > Settings > Access key) ---
++BROWSERSTACK_USERNAME=
++BROWSERSTACK_ACCESS_KEY=
++
++# --- Test Management (the project and folder the pipeline writes cases into) ---
++# TM_PROJECT is the project identifier shown in Test Management, e.g. PR-82.
++# TM_FOLDER_ID is the folder id new cases are saved under (see: tc tm folders -p <project>).
++# TM_PROJECT_NUM is the number in the project's web URL (.../projects/<number>/...), for links only.
++TM_PROJECT=
++TM_FOLDER_ID=
++TM_PROJECT_NUM=
++TM_FOLDER_NAME=Functional
++
++# --- App build (same values as frontend/.env) ---
++EXPO_PUBLIC_API_URL=
++EXPO_PUBLIC_STRIPE_PK=
++EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME=
++EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET=
++
++# --- Optional: Google Drive APK upload (only the manual "Build release APK" workflow) ---
++GDRIVE_FOLDER_ID=
++GDRIVE_SERVICE_ACCOUNT_JSON=
+diff --git a/.github/tc-context/README.md b/.github/tc-context/README.md
+new file mode 100644
+index 0000000..4f1aa44
+--- /dev/null
++++ b/.github/tc-context/README.md
+@@ -0,0 +1,8 @@
++# TC context folder
++
++Drop requirement material for the new feature here (`.md`, `.txt`, `.pdf`, `.docx`).
++The `TC PR pipeline` workflow gives every file in this folder (except this README) to
++Test Companion, together with the PR code diff and the newly built app, when it
++gathers requirements.
++
++Keep secrets and real credentials out of these files.
+diff --git a/.github/workflows/tc-pr-pipeline.yml b/.github/workflows/tc-pr-pipeline.yml
+new file mode 100644
+index 0000000..d43e3ab
+--- /dev/null
++++ b/.github/workflows/tc-pr-pipeline.yml
+@@ -0,0 +1,442 @@
++name: TC PR pipeline
++
++# Pull request -> build APK -> Test Companion (requirements, exploration, cases in
++# Test Management, review loop, approval) -> hand-off for the automation repo.
++#
++# Jobs (connected with needs/outputs):
++#   build     builds the release APK and uploads it to BrowserStack App Automate
++#   tc-cases  ONE runner for the whole Test Companion part. Every stage is a step on the
++#             same machine, so the tc install, sign-in, task id, generated cases and the
++#             agent's context are never lost between stages or while waiting for you.
++#   handoff   runs only after you approve; tells the automation repo / PR what to do next.
++#
++# You steer it from the PR with comments (only users with write access count):
++#   /tc approve              accept the cases, save them to Test Management, continue
++#   /tc revise <text>        change the cases, e.g. "split the refresh case in two"
++#   /tc reject               stop, nothing is changed in Test Management
++on:
++  pull_request:
++    types: [opened, synchronize, reopened, ready_for_review]
++    branches: [main]
++    paths:
++      - 'frontend/**'
++      - '.github/tc-context/**'
++      - '.github/workflows/tc-pr-pipeline.yml'
++  workflow_dispatch:
++    inputs:
++      pr_number:
++        description: 'PR number to review in (required for a manual run)'
++        required: true
++
++# One pipeline per PR. A new push cancels the old run, so a stale session is never reviewed.
++concurrency:
++  group: tc-pr-pipeline-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
++  cancel-in-progress: true
++
++permissions:
++  contents: read
++  pull-requests: write
++  issues: write
++  actions: read
++
++# Test Management ids come from repository Variables (Settings > Secrets and variables >
++# Actions > Variables), set by scripts/setup-secrets.sh, so this file works on any account.
++env:
++  TM_PROJECT: ${{ vars.TM_PROJECT }} # project identifier, e.g. PR-82
++  TM_FOLDER_ID: ${{ vars.TM_FOLDER_ID }} # folder new cases are saved under
++  TM_FOLDER_NAME: ${{ vars.TM_FOLDER_NAME || 'Functional' }} # only used in messages
++  TM_PROJECT_NUM: ${{ vars.TM_PROJECT_NUM }} # numeric project id, only used for the folder link
++  PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
++  GATE_TIMEOUT_MIN: '120' # how long each approval gate waits for a comment
++  MAX_REVISIONS: '5'
++
++jobs:
++  # ---------------------------------------------------------------------------
++  # 1. Build the APK of the PR and make it available on BrowserStack.
++  # ---------------------------------------------------------------------------
++  build:
++    # Forks cannot read secrets, so they are skipped. Drafts wait until ready for review.
++    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
++    runs-on: ubuntu-latest
++    timeout-minutes: 60
++    defaults:
++      run:
++        working-directory: frontend
++    outputs:
++      bs_url: ${{ steps.appautomate.outputs.bs_url }}
++      app_version: ${{ steps.version.outputs.version }}
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          ref: ${{ github.event.pull_request.head.sha || github.sha }}
++
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: '17'
++
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
++          cache-dependency-path: frontend/package-lock.json
++
++      - name: Install JS dependencies
++        run: npm ci
++
++      - name: Read app version
++        id: version
++        run: |
++          VERSION=$(node -e "const {readAppVersion}=require('./scripts/lib/upload-decision');console.log(readAppVersion(require('./app.json')))")
++          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
++
++      - name: Create .env from secrets
++        env:
++          EXPO_PUBLIC_STRIPE_PK: ${{ secrets.EXPO_PUBLIC_STRIPE_PK }}
++          EXPO_PUBLIC_API_URL: ${{ secrets.EXPO_PUBLIC_API_URL }}
++          EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME: ${{ secrets.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME }}
++          EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET }}
++        run: |
++          {
++            echo "EXPO_PUBLIC_STRIPE_PK=$EXPO_PUBLIC_STRIPE_PK"
++            echo "EXPO_PUBLIC_API_URL=$EXPO_PUBLIC_API_URL"
++            echo "EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME=$EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME"
++            echo "EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET=$EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET"
++          } > .env
++
++      - name: Expo prebuild (android)
++        run: npx expo prebuild --platform android --no-install
++
++      - uses: gradle/actions/setup-gradle@v4
++
++      - name: Build release APK
++        working-directory: frontend/android
++        run: set -a && source ../.env && set +a && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
++
++      # The PR number is part of the name: every PR build is its own app on BrowserStack,
++      # so exploring a PR never picks up another PR's (or production's) build.
++      - name: Rename APK
++        id: apk
++        run: |
++          SRC=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
++          NAME="BStackBank-pr${PR_NUMBER}-${{ steps.version.outputs.version }}.apk"
++          cp "$SRC" "$NAME"
++          echo "name=$NAME" >> "$GITHUB_OUTPUT"
++
++      - name: Upload APK to BrowserStack App Automate
++        id: appautomate
++        env:
++          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
++          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
++        run: node scripts/upload-to-appautomate.js "${{ steps.apk.outputs.name }}" "BStackBankPR${PR_NUMBER}" "${{ steps.version.outputs.version }}"
++
++      - name: Build summary
++        env:
++          BS_URL: ${{ steps.appautomate.outputs.bs_url }}
++        run: |
++          {
++            echo "### Build"
++            echo "| | |"
++            echo "| --- | --- |"
++            echo "| APK | \`${{ steps.apk.outputs.name }}\` |"
++            echo "| App id | \`$BS_URL\` |"
++          } >> "$GITHUB_STEP_SUMMARY"
++
++  # ---------------------------------------------------------------------------
++  # 2. Test Companion on ONE runner: requirements -> explore -> cases -> review loop
++  #    -> approval -> Test Management. Stages are steps, not jobs, on purpose.
++  # ---------------------------------------------------------------------------
++  tc-cases:
++    needs: build
++    runs-on: ubuntu-latest
++    # Covers the wait for you. Reviewers can take their time; raise it if needed.
++    timeout-minutes: 350
++    outputs:
++      decision: ${{ steps.review.outputs.decision }}
++      case_ids: ${{ steps.final.outputs.case_ids }}
++    env:
++      BS_URL: ${{ needs.build.outputs.bs_url }}
++      GH_TOKEN: ${{ github.token }}
++      BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
++      BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
++    steps:
++      # Full history so the PR diff against main can be computed.
++      - uses: actions/checkout@v4
++        with:
++          ref: ${{ github.event.pull_request.head.sha || github.sha }}
++          fetch-depth: 0
++
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++
++      # Latest release on purpose: no TC_VERSION pin, the installer resolves the newest one.
++      - name: Install tc (latest)
++        run: |
++          set -euo pipefail
++          curl -fsSL -o /tmp/tc-install.sh https://test-companion.browserstack.com/cli/install.sh
++          sh /tmp/tc-install.sh
++          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
++          "$HOME/.local/bin/tc" --version
++
++      # Fail early, with the fix, instead of after a 30 minute device run.
++      - name: Check setup
++        run: |
++          MISSING=""
++          for NAME in TM_PROJECT TM_FOLDER_ID BROWSERSTACK_USERNAME BROWSERSTACK_ACCESS_KEY; do
++            [ -n "${!NAME:-}" ] || MISSING="$MISSING $NAME"
++          done
++          if [ -n "$MISSING" ]; then
++            echo "::error::Missing setup:$MISSING. Fill .env.secrets and run ./scripts/setup-secrets.sh (see README)."
++            exit 1
++          fi
++
++      - name: Sign in
++        timeout-minutes: 2
++        run: |
++          tc auth login
++          tc tm use browserstack
++
++      # ---- Stage 1: requirement gathering (diff + context folder + PR text) ----
++      - name: Gather requirements
++        id: requirements
++        env:
++          PR_TITLE: ${{ github.event.pull_request.title }}
++          PR_BODY: ${{ github.event.pull_request.body }}
++        run: |
++          set -euo pipefail
++          mkdir -p tc-work/context
++          git fetch origin main --depth=1000 || true
++          BASE="$(git merge-base origin/main HEAD)"
++          git diff "$BASE" HEAD -- frontend backend ':!*package-lock.json' > tc-work/pr.diff || true
++          git diff --stat "$BASE" HEAD > tc-work/pr.stat || true
++          # Existing app code the diff touches, for context on locators / screens.
++          git diff --name-only "$BASE" HEAD > tc-work/changed-files.txt || true
++          # Files the user dropped in the context folder (md / txt / pdf / docx), README excluded.
++          find .github/tc-context -type f ! -name README.md -exec cp {} tc-work/context/ \;
++          printf 'PR #%s: %s\n\n%s\n' "$PR_NUMBER" "$PR_TITLE" "$PR_BODY" > tc-work/pr-description.md
++          # Keep the diff attachment bounded so a huge refactor does not blow the prompt.
++          head -c 400000 tc-work/pr.diff > tc-work/pr.diff.trimmed && mv tc-work/pr.diff.trimmed tc-work/pr.diff
++          echo "Diff: $(wc -l < tc-work/pr.diff) lines, context files: $(ls tc-work/context | wc -l)"
++          cat tc-work/pr.stat
++
++      # ---- Stage 2 + 3: explore the new build, generate cases and update existing ones ----
++      # Cases are NOT saved yet: they stay in tc's pending queue until you approve.
++      - name: Explore app, generate and update cases
++        id: explore
++        timeout-minutes: 60
++        run: |
++          set -uo pipefail
++          # tc app generate has no attach flag, so the files are listed in the prompt by path
++          # and the agent reads them from the workspace (md / txt / pdf / screenshots).
++          FILE_LIST=""
++          for f in tc-work/pr.diff tc-work/pr.stat tc-work/pr-description.md tc-work/context/*; do
++            [ -s "$f" ] && FILE_LIST="${FILE_LIST}
++          - ${f}"
++          done
++
++          PROMPT="You are validating a pull request for the BStack Bank Android app (package com.yash.bankingapp).
++          Read these files first (paths are relative to the current directory). They are the PR code diff, the PR description, and the requirement documents and screenshots:${FILE_LIST}
++
++          Do these in order:
++          1. REQUIREMENTS: read the attachments and list what the new feature changes (screens, labels, flows, locators renamed or added).
++          2. EXPLORE: explore the NEW build on a real device and verify every changed behaviour. Base every case on what you actually saw on the device. If the device session cannot be started or is lost, STOP and report failure. Never write cases from the description alone.
++          3. NEW CASES: auto-grant OS permission dialogs; generate manual, step-based cases for the new behaviour (title, preconditions, numbered steps, one clear expected result per step). Do not generate automation scripts.
++          4. UPDATE EXISTING: read the existing cases in Test Management project ${TM_PROJECT}, folder ${TM_FOLDER_NAME} (folder id ${TM_FOLDER_ID}) with tc tm cases. For every existing case whose steps or expected results are now wrong because of this PR (extra step, renamed label, moved element), prepare an UPDATED version. Do not touch cases the PR does not affect.
++          5a. GROUPS: decide which sub-folder of the ${TM_FOLDER_NAME} folder each NEW pending case belongs in (for example Checkout / Card payment, Checkout / Receipts). Write tc-work/folders.json as a JSON array of objects: {\"path\": [\"Checkout\", \"Card payment\"], \"cases\": [\"T001\", \"T002\"]}. path is the chain of sub-folders under ${TM_FOLDER_NAME}, up to 3 levels, names under 40 characters, no slashes. Every pending case id must appear in exactly one group. Do not create the folders yourself; the pipeline creates them after approval. If you are unsure, leave a case out and it is saved in ${TM_FOLDER_NAME} itself.
++          5. DO NOT save anything to Test Management yet. Keep new cases pending (tc tm review). Write the updates to existing cases to tc-work/updates.yaml: first run tc tm pull <TC-id...> --project ${TM_PROJECT} --out tc-work/pulled to get each existing case as YAML, edit only the steps or expected results that changed, and put ALL the edited cases in ONE file, one YAML document per case separated by a line with ---. Every document MUST keep its identifier: (for example TC-1234) and its title:, and carry every field you want to keep, because the update replaces the case. Do not put new cases in this file (new cases stay pending). If no existing case needs a change, do not create the file. A human reviews first.
++          6. Finish with a short report: new cases (id/title), existing cases to update (TC id + what changes), cases left untouched."
++
++          # Retry only when the device session itself failed.
++          for attempt in 1 2 3; do
++            echo "=== Attempt $attempt ==="
++            tc app generate --app "$BS_URL" --auto-grant-permissions \
++              --yolo --json "$PROMPT" 2>&1 | tee "tc-work/explore-$attempt.log"
++            code=${PIPESTATUS[0]}
++            if grep -qE 'Session liveness check failed|session crashed/terminated|No active Appium session|task_blocked|could not be started|no longer available on BrowserStack|not one of the devices provided' "tc-work/explore-$attempt.log"; then
++              echo "Device session failed on attempt $attempt (exit $code)"
++              continue
++            fi
++            break
++          done
++          [ "${code:-1}" -eq 0 ] || { echo "Exploration did not complete. Nothing was saved."; exit 7; }
++
++          # The newest saved task is this run: keep its id so revisions resume the same agent context.
++          TASK_ID="$(tc history list --json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8"))[0].id')"
++          echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
++          echo "TC task: $TASK_ID"
++          tc tm review --last-generated --json > tc-work/pending.json || echo '[]' > tc-work/pending.json
++
++      # ---- Stage 4: review loop. Same runner, same tc task, so context is kept. ----
++      - name: Review loop (waiting for your decision on the PR)
++        id: review
++        env:
++          TASK_ID: ${{ steps.explore.outputs.task_id }}
++          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
++        run: |
++          set -uo pipefail
++          FOLDER_URL="https://test-management.browserstack.com/projects/${TM_PROJECT_NUM}/folder/${TM_FOLDER_ID}/test-cases"
++          REVISION=0
++          while true; do
++            # What the reviewer sees: pending (new) cases plus the prepared updates.
++            {
++              echo "## Test Companion: cases ready for review (round $((REVISION + 1)))"
++              echo
++              echo "Build: \`$BS_URL\`  |  Run: $RUN_URL  |  Test Management folder: $FOLDER_URL"
++              echo
++              echo "### New cases (pending, not saved yet)"
++              tc tm review --last-generated 2>&1 | head -80
++              echo
++              echo "### Proposed updates to existing cases"
++              if [ -s tc-work/updates.yaml ]; then sed 's/^/    /' tc-work/updates.yaml | head -150; else echo "None."; fi
++              echo
++              echo "---"
++              echo "Reply on this PR with one of:"
++              echo "- \`/tc approve\` save everything above to Test Management and continue"
++              echo "- \`/tc revise <what to change>\` e.g. \`/tc revise merge the two refresh cases and add a no-network case\`"
++              echo "- \`/tc reject\` stop; nothing is written to Test Management"
++              echo
++              echo "_The agent session is kept alive on the CI machine while it waits ($GATE_TIMEOUT_MIN min)._"
++            } > tc-work/review.md
++            cat tc-work/review.md >> "$GITHUB_STEP_SUMMARY"
++
++            node scripts/tc-gate.js --pr "$PR_NUMBER" --timeout-min "$GATE_TIMEOUT_MIN" \
++              --out tc-work/gate.json --message-file tc-work/review.md
++            DECISION="$(node -p 'JSON.parse(require("fs").readFileSync("tc-work/gate.json","utf8")).decision')"
++
++            case "$DECISION" in
++              approve) echo "decision=approve" >> "$GITHUB_OUTPUT"; break ;;
++              reject|timeout) echo "decision=$DECISION" >> "$GITHUB_OUTPUT"; break ;;
++              revise)
++                REVISION=$((REVISION + 1))
++                if [ "$REVISION" -gt "$MAX_REVISIONS" ]; then
++                  gh pr comment "$PR_NUMBER" --body "Reached the limit of $MAX_REVISIONS revisions. Reply \`/tc approve\` or \`/tc reject\`."
++                  REVISION=$((REVISION - 1))
++                  # Only approve / reject accepted now; wait again.
++                  continue
++                fi
++                INSTRUCTION="$(node -p 'JSON.parse(require("fs").readFileSync("tc-work/gate.json","utf8")).text')"
++                echo "Revision $REVISION: $INSTRUCTION"
++                # Resume the same task: the agent keeps everything it saw on the device.
++                tc resume "$TASK_ID" "The reviewer asked for this change to the test cases. Apply it to the pending new cases and to tc-work/updates.yaml. Still do NOT save to Test Management, and do not re-explore the device unless the change needs a fact you have not observed. Change: ${INSTRUCTION}" \
++                  --yolo --json 2>&1 | tee "tc-work/revise-$REVISION.log"
++                ;;
++            esac
++          done
++
++      # ---- Stage 5: write to Test Management only after approval ----
++      - name: Add / update cases in Test Management
++        id: final
++        if: steps.review.outputs.decision == 'approve'
++        run: |
++          set -euo pipefail
++          # --approve needs explicit ids (--all cannot be combined with --last-generated), so
++          # take the ids of the pending cases from this run only.
++          PENDING_IDS="$(tc tm review --last-generated --json | node -p 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));(Array.isArray(d)?d:(d.cases||d.pending||d.testCases||[])).map(c=>c.id||c.identifier).filter(Boolean).join(" ")')"
++          echo "Pending ids to save: ${PENDING_IDS:-none}"
++          if [ -n "$PENDING_IDS" ]; then
++            # Group the pending cases by the sub-folder the agent chose (tc-work/folders.json).
++            # Each group: create the missing sub-folders under the Functional folder (nested),
++            # then approve that group's cases into the deepest one. Cases the agent left out,
++            # or any problem with the file, fall back to the Functional folder itself.
++            node scripts/tc-folder-plan.js "$PENDING_IDS" tc-work/folders.json > tc-work/folder-plan.tsv || true
++            REST="$PENDING_IDS"
++            if [ -s tc-work/folder-plan.tsv ]; then
++              while IFS=$'\t' read -r FOLDER_PATH IDS_CSV; do
++                PARENT="$TM_FOLDER_ID"
++                IFS='/' read -ra PARTS <<< "$FOLDER_PATH"
++                for NAME in "${PARTS[@]}"; do
++                  # Reuse the sub-folder when an earlier group (or run) already made it.
++                  KEY="$PARENT/$NAME"
++                  CHILD="$(grep -F "$KEY"$'\t' tc-work/folder-ids.tsv 2>/dev/null | cut -f2 | head -1 || true)"
++                  if [ -z "$CHILD" ]; then
++                    # tc cannot list sub-folders on BrowserStack and refuses a duplicate name, so a
++                    # folder that already exists (an earlier run) cannot be found. Make the name
++                    # unique with the PR number instead of failing the whole save.
++                    if OUT="$(tc tm create-folder "$TM_PROJECT" "$NAME" --parent "$PARENT" --json 2>&1)"; then
++                      CHILD="$(printf '%s' "$OUT" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
++                    elif OUT="$(tc tm create-folder "$TM_PROJECT" "$NAME (PR $PR_NUMBER)" --parent "$PARENT" --json 2>&1)"; then
++                      CHILD="$(printf '%s' "$OUT" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
++                    else
++                      echo "Could not create folder '$NAME' under $PARENT, saving in the parent instead: $OUT"
++                      CHILD="$PARENT"
++                    fi
++                    printf '%s\t%s\n' "$KEY" "$CHILD" >> tc-work/folder-ids.tsv
++                  fi
++                  PARENT="$CHILD"
++                done
++                GROUP_IDS="${IDS_CSV//,/ }"
++                echo "Saving $GROUP_IDS into $FOLDER_PATH (folder $PARENT)"
++                # shellcheck disable=SC2086
++                tc tm review --approve $GROUP_IDS --project "$TM_PROJECT" --folder "$PARENT" --json | tee -a tc-work/approved.json
++                for I in $GROUP_IDS; do REST="${REST//$I/}"; done
++              done < tc-work/folder-plan.tsv
++            fi
++            REST="$(echo $REST)"
++            if [ -n "$REST" ]; then
++              echo "Saving ungrouped cases into the Functional folder: $REST"
++              # shellcheck disable=SC2086
++              tc tm review --approve $REST --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --json | tee -a tc-work/approved.json
++            fi
++          else
++            echo "No pending new cases to save."
++          fi
++          # tc tm edit --from-file takes ONE case; tc tm push takes many "---" separated
++          # documents and updates every one that carries an identifier. The new cases are
++          # already saved above, so only documents with an identifier are pushed here.
++          if [ -s tc-work/updates.yaml ]; then
++            tc tm push tc-work/updates.yaml --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --dry-run
++            tc tm push tc-work/updates.yaml --project "$TM_PROJECT" --folder "$TM_FOLDER_ID"
++          else
++            echo "No updates to existing cases."
++          fi
++          echo "decision=approve" >> "$GITHUB_OUTPUT"
++          CASE_IDS="$(tc tm cases -p "$TM_PROJECT" -f "$TM_FOLDER_ID" --json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).map?.(c=>c.identifier||c.id).join(",")' 2>/dev/null || true)"
++          echo "case_ids=$CASE_IDS" >> "$GITHUB_OUTPUT"
++
++      - name: Report outcome on the PR
++        if: always()
++        env:
++          DECISION: ${{ steps.review.outputs.decision }}
++          JOB_STATUS: ${{ job.status }}
++        run: |
++          case "${DECISION:-none}" in
++            approve) MSG="Cases approved and saved to Test Management (project $TM_PROJECT, folder $TM_FOLDER_NAME). The automation hand-off job runs next." ;;
++            reject)  MSG="Cases rejected. Nothing was changed in Test Management." ;;
++            timeout) MSG="No decision within $GATE_TIMEOUT_MIN minutes. Nothing was changed in Test Management. Push a commit or re-run the workflow to review again." ;;
++            *)       MSG="The Test Companion stage ended with status $JOB_STATUS before a review decision. Nothing was changed in Test Management." ;;
++          esac
++          gh pr comment "$PR_NUMBER" --body "$MSG" || true
++
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: tc-cases-logs
++          path: tc-work/
++          if-no-files-found: ignore
++          retention-days: 7
++
++  # ---------------------------------------------------------------------------
++  # 3. Only after approval: hand off to the automation flow (separate repo).
++  # ---------------------------------------------------------------------------
++  handoff:
++    needs: [build, tc-cases]
++    if: needs.tc-cases.outputs.decision == 'approve'
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    steps:
++      - name: Hand-off summary
++        env:
++          BS_URL: ${{ needs.build.outputs.bs_url }}
++          CASE_IDS: ${{ needs.tc-cases.outputs.case_ids }}
++        run: |
++          {
++            echo "### Ready for automation"
++            echo "| | |"
++            echo "| --- | --- |"
++            echo "| App id | \`$BS_URL\` |"
++            echo "| TM project / folder | $TM_PROJECT / $TM_FOLDER_ID |"
++            echo "| Cases | ${CASE_IDS:-see folder} |"
++            echo
++            echo "The automation workflow in the test repo takes it from here."
++          } >> "$GITHUB_STEP_SUMMARY"
+diff --git a/.gitignore b/.gitignore
+index 3b7c5f4..3c68da8 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -6,6 +6,7 @@
+ .env
+ .env.*
+ !.env.example
++!.env.secrets.example
+ *.pem
+ 
+ # Test Companion onboarding (local, per-machine)
+diff --git a/README.md b/README.md
+index a347fbe..7673983 100644
+--- a/README.md
++++ b/README.md
+@@ -33,23 +33,13 @@ git push --force-with-lease origin pr/workflow
+ 
+ This deletes every commit and uncommitted change on `pr/workflow`. Close any open PR from that branch first.
+ 
+-## The demo feature: filter Transactions by person
++## Start the TC PR pipeline for a change
+ 
+-Built on `pr/workflow` to show self-healing and test-case updates. Requirements and screenshots (old screen, new screen with the dropdown closed and open) are in `.github/tc-context/` and are read by Test Companion.
++Put the requirement material for your change (md, txt, pdf, docx files and screenshots) in `.github/tc-context/`. Test Companion reads it together with the PR diff.
+ 
+-**How earlier test cases change** (any case that touches the Transactions list)
+-
+-- A step that checks the Credit / Debit badge changes to check the amount's sign and colour.
+-- A step that reads the note or reference id gets one extra step before it: tap the row to expand it.
+-- "Scroll to find a person's transaction" is replaced by two steps: open the person dropdown, choose the person.
+-- New cases cover the dropdown, the result line and Clear, the empty state, and person + type chip together.
+-
+-## Push the feature and start the workflow
+-
+-1. Make sure you are on the feature branch: `git checkout pr/workflow`.
+-2. Remove files you don't want in the PR (for example `discussion.txt`).
+-3. Run `./scripts/make-pr.sh "feat(app): filter transactions by person"`. It checks the title, commits, pushes `pr/workflow` and opens the PR to `main`.
+-4. The PR starts the workflows. **TC PR pipeline** is the one that matters here.
++1. Work on the **`pr/workflow`** branch: `git checkout pr/workflow`.
++2. Run `./scripts/make-pr.sh "feat(app): <what you changed>"`. It checks the title, commits, pushes `pr/workflow` and opens the PR to `main`.
++3. The PR starts the workflows. **TC PR pipeline** is the one that matters here.
+ 
+ **What happens, in order** (**YOU** marks a human step)
+ 
+@@ -58,7 +48,7 @@ Built on `pr/workflow` to show self-healing and test-case updates. Requirements
+ 3. `tc-cases` starts one machine and installs the latest `tc`.
+ 4. It reads the PR diff, the PR text and everything in `.github/tc-context/`.
+ 5. It explores the new build on a real device.
+-6. It prepares new cases and updates to existing cases. Nothing is saved to Test Management yet.
++6. It prepares new cases and updates to existing cases whose steps changed because of the PR. Nothing is saved to Test Management yet.
+ 7. It posts them as a comment on the PR and waits.
+ 8. **YOU** read the comment and reply `/tc approve`, `/tc revise <what to change>` or `/tc reject`.
+ 9. On `/tc revise`, the same agent changes the cases and posts again (back to step 8, up to 5 rounds).
+@@ -69,7 +59,7 @@ Built on `pr/workflow` to show self-healing and test-case updates. Requirements
+ 
+ - **YOU** merge the PR with **Merge commit** when you are happy with the code.
+ - **YOU** start the automation step from the separate test repo, using the app id and the approved cases from the `handoff` summary. It is not part of this repo's workflow.
+-- To demo again, run the reset command above.
++- To try again, run the reset command above.
+ 
+ ### 2. Checks on every PR
+ 
+@@ -104,9 +94,32 @@ More detail in [`docs/tc-pr-pipeline.md`](docs/tc-pr-pipeline.md).
+ - It is uploaded to BrowserStack and Google Drive **only if the version in `frontend/app.json` is new**. Same version: nothing is re-uploaded.
+ - On a new version, Drive keeps just the new APK; older ones are deleted after the new one is uploaded.
+ - The BrowserStack app id (`bs://...`) is the workflow output `bs_url` and is shown in the run summary.
++- The BrowserStack app id (`bs://...`) is the workflow output `bs_url` and is shown in the run summary.
+ 
+ To ship a new build, change `expo.version` in `frontend/app.json` in your PR.
+ 
+ ### 5. After a release
+ 
+ **Post-deployment checks** is manual. It checks the API `/health`, a basic API call, and that the version in `app.json` is on BrowserStack.
++
++## Use it in your own repo
++
++A fork does not copy secrets, so set up your own copy once:
++
++1. Fork this repo (or use it as a template) and clone it.
++2. Install the GitHub CLI and sign in once: `gh auth login`. This is the only sign-in; there is no token to create or paste.
++3. `cp .env.secrets.example .env.secrets` and fill it in (BrowserStack keys, your Test Management project and folder, the app's `EXPO_PUBLIC_*` values). `.env.secrets` is git-ignored.
++4. `./scripts/setup-secrets.sh` sends the values to your repo as GitHub secrets and variables. Add `--dry-run` to preview, or `--repo you/your-fork` to target another repo. It never prints secret values.
++5. Open a PR from your fork's `pr/workflow` branch to its own `main`, for example with `./scripts/make-pr.sh "feat(app): add card freeze"`. The pipeline runs in your fork with your credentials.
++
++The pipeline stops at the start with the names of anything still missing.
++
++What goes where:
++
++| Name                                                                                                                        | Kind     | Used for                                          |
++| --------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------- |
++| `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY`                                                                          | secret   | Device runs, `tc` sign-in, APK upload             |
++| `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_STRIPE_PK`, `EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME`, `EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET` | secret   | Building the APK                                  |
++| `TM_PROJECT`, `TM_FOLDER_ID`                                                                                                | variable | Project and folder the cases are saved in         |
++| `TM_PROJECT_NUM`, `TM_FOLDER_NAME`                                                                                          | variable | Only for the link and messages (optional)         |
++| `GDRIVE_SERVICE_ACCOUNT_JSON`, `GDRIVE_FOLDER_ID`                                                                           | secret   | Optional: Google Drive upload of the manual build |
+diff --git a/docs/tc-pr-pipeline.md b/docs/tc-pr-pipeline.md
+index c58fe4f..15f15fd 100644
+--- a/docs/tc-pr-pipeline.md
++++ b/docs/tc-pr-pipeline.md
+@@ -22,13 +22,17 @@ No answer within 120 min ends the run with nothing written.
+ 
+ ## Test Management folders
+ 
+-New cases go into sub-folders of the Functional folder (`PR-82`, folder `61028035`). The agent groups the pending cases (`tc-work/folders.json`, for example `Transactions / Person filter`), and after approval the pipeline creates the missing folders (nested, up to 3 levels) and saves each group into its deepest folder. Cases the agent leaves out are saved in Functional itself. Existing cases are updated where they already are.
++New cases go into sub-folders of the folder set in the `TM_FOLDER_ID` variable of the `TM_PROJECT` project. The agent groups the pending cases (`tc-work/folders.json`, for example `Checkout / Card payment`), and after approval the pipeline creates the missing folders (nested, up to 3 levels) and saves each group into its deepest folder. Cases the agent leaves out are saved in Functional itself. Existing cases are updated where they already are.
+ 
+ Limits of `tc` on BrowserStack Test Management:
+ 
+ - It can create folders and nest them (`tc tm create-folder --parent`), and save cases into a folder by id.
+ - It cannot list sub-folders or delete folders, and it refuses a duplicate name. If a folder name already exists (for example from an earlier run), the pipeline creates `<name> (PR <n>)` instead; delete leftover folders by hand in Test Management.
+ 
++## Setup on your own account
++
++The Test Management ids are repository **variables** (`TM_PROJECT`, `TM_FOLDER_ID`, ...), not values in the workflow, and credentials are repository **secrets**. `./scripts/setup-secrets.sh` reads `.env.secrets` and sets them with the GitHub CLI (`gh auth login` once, no token). The first step of `tc-cases` fails fast and names anything missing. PRs from forks never get secrets, so open the PR inside your own copy of the repo.
++
+ ## Why one `tc-cases` job
+ 
+ Separate jobs get separate machines, which would lose the tc install, login, task and device context. Stages are steps in one job instead.
+diff --git a/scripts/publish-pipeline-to-main.sh b/scripts/publish-pipeline-to-main.sh
+new file mode 100644
+index 0000000..f9717bd
+--- /dev/null
++++ b/scripts/publish-pipeline-to-main.sh
+@@ -0,0 +1,59 @@
++#!/usr/bin/env bash
++# Puts ONLY the TC pipeline files on a branch cut from main, ready for a PR to main.
++# Does not carry the demo feature (Transactions screen, its tests, the tc-context requirement
++# files or screenshots, discussion.txt).
++#
++#   ./scripts/publish-pipeline-to-main.sh              # from any branch that has the files
++#   ./scripts/publish-pipeline-to-main.sh --dry-run    # show what would go, change nothing
++#
++# Files are taken from SOURCE_REF (default: pr/workflow). Run it from a clean checkout.
++set -euo pipefail
++
++SOURCE_REF="${SOURCE_REF:-pr/workflow}"
++NEW_BRANCH="${NEW_BRANCH:-ci/tc-pr-pipeline}"
++DRY=0
++[ "${1:-}" = "--dry-run" ] && DRY=1
++
++FILES=(
++  ".github/workflows/tc-pr-pipeline.yml"
++  ".github/tc-context/README.md"
++  "scripts/tc-gate.js"
++  "scripts/tc-folder-plan.js"
++  "scripts/tc-folder-plan.test.js"
++  "scripts/setup-secrets.sh"
++  "scripts/publish-pipeline-to-main.sh"
++  ".env.secrets.example"
++  "docs/tc-pr-pipeline.md"
++  ".gitignore"
++  "README.md"
++)
++
++git rev-parse --verify --quiet "$SOURCE_REF" >/dev/null || { echo "Branch $SOURCE_REF not found"; exit 1; }
++for f in "${FILES[@]}"; do
++  git cat-file -e "$SOURCE_REF:$f" 2>/dev/null || { echo "Missing on $SOURCE_REF: $f (commit it there first)"; exit 1; }
++done
++
++echo "Will put these on $NEW_BRANCH (cut from origin/main):"
++printf '  %s\n' "${FILES[@]}"
++[ "$DRY" = 1 ] && { echo "(dry run, nothing changed)"; exit 0; }
++
++if ! git diff --quiet || ! git diff --cached --quiet; then
++  echo "You have uncommitted changes. Commit or stash them first."
++  exit 1
++fi
++
++git fetch origin --prune
++git checkout -B "$NEW_BRANCH" origin/main
++for f in "${FILES[@]}"; do
++  mkdir -p "$(dirname "$f")"
++  git show "$SOURCE_REF:$f" > "$f"
++done
++chmod +x scripts/setup-secrets.sh scripts/publish-pipeline-to-main.sh
++git add -- "${FILES[@]}"
++echo
++git status --short
++echo
++echo "Now review, then:"
++echo "  git commit -m \"ci(ci): add TC PR pipeline and setup script\""
++echo "  git push -u origin $NEW_BRANCH"
++echo "  gh pr create --base main --title \"ci(ci): add TC PR pipeline and setup script\" --body \"Adds the Test Companion PR pipeline and scripts/setup-secrets.sh. No app changes.\""
+diff --git a/scripts/setup-secrets.sh b/scripts/setup-secrets.sh
+new file mode 100644
+index 0000000..0fe508c
+--- /dev/null
++++ b/scripts/setup-secrets.sh
+@@ -0,0 +1,88 @@
++#!/usr/bin/env bash
++# Sends the values in .env.secrets to GitHub, so the TC PR pipeline can run in YOUR repo.
++#
++#   cp .env.secrets.example .env.secrets     # then fill it in
++#   ./scripts/setup-secrets.sh               # secrets + variables -> the repo of this checkout
++#   ./scripts/setup-secrets.sh --repo you/your-fork --file path/to/file
++#   ./scripts/setup-secrets.sh --dry-run     # show what would be set, send nothing
++#
++# Needs the GitHub CLI signed in once (`gh auth login`); there is no token to copy around.
++# Secret values are never printed. .env.secrets is git-ignored.
++set -euo pipefail
++
++FILE=".env.secrets"
++REPO=""
++DRY=0
++while [ $# -gt 0 ]; do
++  case "$1" in
++    --repo) REPO="${2:?--repo needs owner/name}"; shift 2 ;;
++    --file) FILE="${2:?--file needs a path}"; shift 2 ;;
++    --dry-run) DRY=1; shift ;;
++    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
++    *) echo "Unknown option: $1"; exit 1 ;;
++  esac
++done
++
++# Which names are secrets (hidden in GitHub) and which are plain variables.
++SECRETS="BROWSERSTACK_USERNAME BROWSERSTACK_ACCESS_KEY EXPO_PUBLIC_API_URL EXPO_PUBLIC_STRIPE_PK EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET"
++VARIABLES="TM_PROJECT TM_FOLDER_ID TM_PROJECT_NUM TM_FOLDER_NAME"
++REQUIRED="BROWSERSTACK_USERNAME BROWSERSTACK_ACCESS_KEY TM_PROJECT TM_FOLDER_ID EXPO_PUBLIC_API_URL"
++
++command -v gh >/dev/null || { echo "The GitHub CLI (gh) is required: https://cli.github.com"; exit 1; }
++gh auth status >/dev/null 2>&1 || { echo "Not signed in. Run: gh auth login"; exit 1; }
++[ -f "$FILE" ] || { echo "$FILE not found. Run: cp .env.secrets.example $FILE  and fill it in."; exit 1; }
++
++# The file is data, not code: read KEY=VALUE lines, never `source` it.
++value_of() {
++  local line
++  line="$(grep -E "^[[:space:]]*$1=" "$FILE" | tail -1 || true)"
++  line="${line#*=}"
++  line="${line%$'\r'}"
++  if [[ "$line" == \"*\" ]]; then line="${line#\"}"; line="${line%\"}"; fi
++  if [[ "$line" == \'*\' ]]; then line="${line#\'}"; line="${line%\'}"; fi
++  printf '%s' "$line"
++}
++
++if [ -z "$REPO" ]; then
++  REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
++fi
++[ -n "$REPO" ] || { echo "Could not tell which repo to use. Pass --repo owner/name."; exit 1; }
++
++MISSING=""
++for NAME in $REQUIRED; do
++  [ -n "$(value_of "$NAME")" ] || MISSING="$MISSING $NAME"
++done
++if [ -n "$MISSING" ]; then
++  echo "Fill these in $FILE first:$MISSING"
++  exit 1
++fi
++
++echo "Repository: $REPO"
++[ "$DRY" = 1 ] && echo "(dry run: nothing is sent)"
++
++for NAME in $SECRETS; do
++  VAL="$(value_of "$NAME")"
++  if [ -z "$VAL" ]; then echo "  skip secret   $NAME (empty)"; continue; fi
++  if [ "$DRY" = 1 ]; then echo "  would set secret   $NAME"; continue; fi
++  printf '%s' "$VAL" | gh secret set "$NAME" --repo "$REPO" >/dev/null
++  echo "  set secret    $NAME"
++done
++
++for NAME in $VARIABLES; do
++  VAL="$(value_of "$NAME")"
++  if [ -z "$VAL" ]; then echo "  skip variable $NAME (empty)"; continue; fi
++  if [ "$DRY" = 1 ]; then echo "  would set variable $NAME=$VAL"; continue; fi
++  printf '%s' "$VAL" | gh variable set "$NAME" --repo "$REPO" >/dev/null
++  echo "  set variable  $NAME=$VAL"
++done
++
++# Optional Google Drive upload (used by the manual "Build release APK" workflow only).
++for NAME in GDRIVE_FOLDER_ID GDRIVE_SERVICE_ACCOUNT_JSON; do
++  VAL="$(value_of "$NAME")"
++  [ -n "$VAL" ] || continue
++  if [ "$DRY" = 1 ]; then echo "  would set secret   $NAME"; continue; fi
++  printf '%s' "$VAL" | gh secret set "$NAME" --repo "$REPO" >/dev/null
++  echo "  set secret    $NAME"
++done
++
++echo "Done. Open a PR and the TC PR pipeline will use these."
+diff --git a/scripts/tc-folder-plan.js b/scripts/tc-folder-plan.js
+new file mode 100644
+index 0000000..9f93343
+--- /dev/null
++++ b/scripts/tc-folder-plan.js
+@@ -0,0 +1,64 @@
++#!/usr/bin/env node
++// Turns the agent's folder grouping into a plan the pipeline can run safely.
++//
++// Usage: node scripts/tc-folder-plan.js "<pending ids, space separated>" tc-work/folders.json
++//
++// folders.json (written by the agent):
++//   [{ "path": ["Checkout", "Card payment"], "cases": ["T001", "T002"] }, ...]
++//
++// Prints one line per group:  <Sub / Folder / Path with slashes>\t<id,id,id>
++// Only ids that are really pending are kept, each id appears once, and folder names are cleaned,
++// so a wrong or missing file never breaks the run: those cases are saved in the base folder.
++const fs = require("fs");
++
++const MAX_DEPTH = 3;
++const MAX_NAME = 40;
++
++function cleanName(name) {
++  return String(name)
++    .replace(/[\\/\t\r\n]+/g, " ")
++    .replace(/\s+/g, " ")
++    .trim()
++    .slice(0, MAX_NAME)
++    .trim();
++}
++
++function buildPlan(pendingIds, groups) {
++  const pending = new Set(pendingIds);
++  const used = new Set();
++  const plan = [];
++  if (!Array.isArray(groups)) return plan;
++  for (const group of groups) {
++    const parts = (Array.isArray(group && group.path) ? group.path : [])
++      .map(cleanName)
++      .filter(Boolean)
++      .slice(0, MAX_DEPTH);
++    if (parts.length === 0) continue;
++    const ids = (Array.isArray(group.cases) ? group.cases : [])
++      .map(String)
++      .filter((id) => pending.has(id) && !used.has(id));
++    if (ids.length === 0) continue;
++    ids.forEach((id) => used.add(id));
++    plan.push({ path: parts.join("/"), ids });
++  }
++  return plan;
++}
++
++function main() {
++  const [idsArg, file] = process.argv.slice(2);
++  const pendingIds = String(idsArg || "")
++    .split(/\s+/)
++    .filter(Boolean);
++  let groups = [];
++  try {
++    groups = JSON.parse(fs.readFileSync(file, "utf8"));
++  } catch {
++    // No or unreadable file: print nothing, everything is saved in the base folder.
++  }
++  for (const g of buildPlan(pendingIds, groups)) {
++    console.log(`${g.path}\t${g.ids.join(",")}`);
++  }
++}
++
++if (require.main === module) main();
++module.exports = { buildPlan, cleanName };
+diff --git a/scripts/tc-folder-plan.test.js b/scripts/tc-folder-plan.test.js
+new file mode 100644
+index 0000000..fc82fb9
+--- /dev/null
++++ b/scripts/tc-folder-plan.test.js
+@@ -0,0 +1,63 @@
++const test = require("node:test");
++const assert = require("node:assert");
++const { buildPlan, cleanName } = require("./tc-folder-plan");
++
++test("groups pending cases by folder path", () => {
++  const plan = buildPlan(
++    ["T001", "T002", "T003"],
++    [
++      { path: ["Transactions", "Person filter"], cases: ["T001", "T002"] },
++      { path: ["Transactions", "Row details"], cases: ["T003"] },
++    ],
++  );
++  assert.deepStrictEqual(plan, [
++    { path: "Transactions/Person filter", ids: ["T001", "T002"] },
++    { path: "Transactions/Row details", ids: ["T003"] },
++  ]);
++});
++
++test("drops unknown ids and ids already used by an earlier group", () => {
++  const plan = buildPlan(
++    ["T001", "T002"],
++    [
++      { path: ["A"], cases: ["T001", "T999"] },
++      { path: ["B"], cases: ["T001", "T002"] },
++    ],
++  );
++  assert.deepStrictEqual(plan, [
++    { path: "A", ids: ["T001"] },
++    { path: "B", ids: ["T002"] },
++  ]);
++});
++
++test("skips groups with an empty path or no valid cases", () => {
++  const plan = buildPlan(
++    ["T001"],
++    [
++      { path: [], cases: ["T001"] },
++      { path: ["X"], cases: ["T404"] },
++      { cases: ["T001"] },
++      null,
++    ],
++  );
++  assert.deepStrictEqual(plan, []);
++});
++
++test("limits depth to 3 levels", () => {
++  const plan = buildPlan(
++    ["T001"],
++    [{ path: ["A", "B", "C", "D"], cases: ["T001"] }],
++  );
++  assert.strictEqual(plan[0].path, "A/B/C");
++});
++
++test("cleans folder names: slashes, tabs, spaces and length", () => {
++  assert.strictEqual(cleanName("  Row / details\tview  "), "Row details view");
++  assert.strictEqual(cleanName("x".repeat(100)).length, 40);
++  assert.strictEqual(cleanName("///"), "");
++});
++
++test("anything that is not an array of groups gives an empty plan", () => {
++  assert.deepStrictEqual(buildPlan(["T001"], undefined), []);
++  assert.deepStrictEqual(buildPlan(["T001"], { path: ["A"] }), []);
++});
+diff --git a/scripts/tc-gate.js b/scripts/tc-gate.js
+new file mode 100644
+index 0000000..eb532d0
+--- /dev/null
++++ b/scripts/tc-gate.js
+@@ -0,0 +1,125 @@
++#!/usr/bin/env node
++// Human approval gate for the Test Companion PR pipeline.
++//
++// Posts a review request on the PR, then polls the PR comments until a repo
++// collaborator replies with one of:
++//   /tc approve              -> exit 0, prints  DECISION=approve
++//   /tc revise <text>        -> exit 0, prints  DECISION=revise  (text in the file given by --out)
++//   /tc reject               -> exit 0, prints  DECISION=reject
++// On timeout it exits 0 with DECISION=timeout.
++//
++// Usage: node scripts/tc-gate.js --pr 12 --since <iso-time> --timeout-min 120 \
++//          --out gate.json --message-file review.md
++// Env:   GH_TOKEN (gh CLI auth), GITHUB_REPOSITORY
++//
++// Only comments from users with write/maintain/admin access count, and only
++// comments created after the request was posted, so old commands are ignored.
++const { execFileSync } = require("child_process");
++const fs = require("fs");
++
++function arg(name, def) {
++  const i = process.argv.indexOf(`--${name}`);
++  return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : def;
++}
++
++const repo = process.env.GITHUB_REPOSITORY;
++const pr = arg("pr");
++const timeoutMin = Number(arg("timeout-min", "120"));
++const pollSec = Number(arg("poll-sec", "30"));
++const out = arg("out", "gate.json");
++const messageFile = arg("message-file");
++if (!repo || !pr) {
++  console.error("GITHUB_REPOSITORY and --pr are required");
++  process.exit(2);
++}
++
++function gh(args, input) {
++  return execFileSync("gh", args, {
++    encoding: "utf8",
++    input,
++    stdio: ["pipe", "pipe", "pipe"],
++  });
++}
++
++function postRequest() {
++  if (!messageFile) return new Date().toISOString();
++  const body = fs.readFileSync(messageFile, "utf8");
++  const res = JSON.parse(
++    gh(["api", `repos/${repo}/issues/${pr}/comments`, "-f", `body=${body}`]),
++  );
++  return res.created_at;
++}
++
++const trusted = new Map();
++function isTrusted(login) {
++  if (trusted.has(login)) return trusted.get(login);
++  let ok = false;
++  try {
++    const perm = JSON.parse(
++      gh(["api", `repos/${repo}/collaborators/${login}/permission`]),
++    );
++    ok = ["admin", "maintain", "write"].includes(perm.permission);
++  } catch {
++    ok = false;
++  }
++  trusted.set(login, ok);
++  return ok;
++}
++
++function parse(body) {
++  const m = /^\s*\/tc\s+(approve|reject|revise)\b[ \t]*([\s\S]*)$/i.exec(
++    body || "",
++  );
++  if (!m) return null;
++  return { decision: m[1].toLowerCase(), text: m[2].trim() };
++}
++
++async function main() {
++  const since = arg("since") || postRequest();
++  const deadline = Date.now() + timeoutMin * 60 * 1000;
++  console.log(
++    `Waiting for /tc approve | /tc revise <text> | /tc reject on PR #${pr} (since ${since})`,
++  );
++  while (Date.now() < deadline) {
++    let comments = [];
++    try {
++      comments = JSON.parse(
++        gh([
++          "api",
++          "--paginate",
++          "--slurp",
++          `repos/${repo}/issues/${pr}/comments?since=${encodeURIComponent(since)}&per_page=100`,
++        ]),
++      ).flat();
++    } catch (e) {
++      console.log("Could not read comments, retrying");
++    }
++    for (const c of comments) {
++      if (new Date(c.created_at) <= new Date(since)) continue;
++      const cmd = parse(c.body);
++      if (!cmd || !isTrusted(c.user.login)) continue;
++      const result = { ...cmd, by: c.user.login, comment_url: c.html_url };
++      fs.writeFileSync(out, JSON.stringify(result, null, 2) + "\n");
++      console.log(`DECISION=${cmd.decision} by ${c.user.login}`);
++      if (process.env.GITHUB_OUTPUT)
++        fs.appendFileSync(
++          process.env.GITHUB_OUTPUT,
++          `decision=${cmd.decision}\n`,
++        );
++      return;
++    }
++    await new Promise((r) => setTimeout(r, pollSec * 1000));
++  }
++  fs.writeFileSync(
++    out,
++    JSON.stringify({ decision: "timeout" }, null, 2) + "\n",
++  );
++  console.log("DECISION=timeout");
++  if (process.env.GITHUB_OUTPUT)
++    fs.appendFileSync(process.env.GITHUB_OUTPUT, "decision=timeout\n");
++}
++
++main().catch((e) => {
++  console.error(e.message);
++  process.exit(1);
++});
+-- 
+2.39.5 (Apple Git-154)
+
