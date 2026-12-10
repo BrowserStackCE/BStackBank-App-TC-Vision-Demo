@@ -33,23 +33,13 @@ git push --force-with-lease origin pr/workflow
 
 This deletes every commit and uncommitted change on `pr/workflow`. Close any open PR from that branch first.
 
-## The demo feature: filter Transactions by person
+## Start the TC PR pipeline for a change
 
-Built on `pr/workflow` to show self-healing and test-case updates. Requirements and screenshots (old screen, new screen with the dropdown closed and open) are in `.github/tc-context/` and are read by Test Companion.
+Put the requirement material for your change (md, txt, pdf, docx files and screenshots) in `.github/tc-context/`. Test Companion reads it together with the PR diff.
 
-**How earlier test cases change** (any case that touches the Transactions list)
-
-- A step that checks the Credit / Debit badge changes to check the amount's sign and colour.
-- A step that reads the note or reference id gets one extra step before it: tap the row to expand it.
-- "Scroll to find a person's transaction" is replaced by two steps: open the person dropdown, choose the person.
-- New cases cover the dropdown, the result line and Clear, the empty state, and person + type chip together.
-
-## Push the feature and start the workflow
-
-1. Make sure you are on the feature branch: `git checkout pr/workflow`.
-2. Remove files you don't want in the PR (for example `discussion.txt`).
-3. Run `./scripts/make-pr.sh "feat(app): filter transactions by person"`. It checks the title, commits, pushes `pr/workflow` and opens the PR to `main`.
-4. The PR starts the workflows. **TC PR pipeline** is the one that matters here.
+1. Work on the **`pr/workflow`** branch: `git checkout pr/workflow`.
+2. Run `./scripts/make-pr.sh "feat(app): <what you changed>"`. It checks the title, commits, pushes `pr/workflow` and opens the PR to `main`.
+3. The PR starts the workflows. **TC PR pipeline** is the one that matters here.
 
 **What happens, in order** (**YOU** marks a human step)
 
@@ -58,7 +48,7 @@ Built on `pr/workflow` to show self-healing and test-case updates. Requirements 
 3. `tc-cases` starts one machine and installs the latest `tc`.
 4. It reads the PR diff, the PR text and everything in `.github/tc-context/`.
 5. It explores the new build on a real device.
-6. It prepares new cases and updates to existing cases. Nothing is saved to Test Management yet.
+6. It prepares new cases and updates to existing cases whose steps changed because of the PR. Nothing is saved to Test Management yet.
 7. It posts them as a comment on the PR and waits.
 8. **YOU** read the comment and reply `/tc approve`, `/tc revise <what to change>` or `/tc reject`.
 9. On `/tc revise`, the same agent changes the cases and posts again (back to step 8, up to 5 rounds).
@@ -69,7 +59,7 @@ Built on `pr/workflow` to show self-healing and test-case updates. Requirements 
 
 - **YOU** merge the PR with **Merge commit** when you are happy with the code.
 - **YOU** start the automation step from the separate test repo, using the app id and the approved cases from the `handoff` summary. It is not part of this repo's workflow.
-- To demo again, run the reset command above.
+- To try again, run the reset command above.
 
 ### 2. Checks on every PR
 
@@ -104,9 +94,32 @@ More detail in [`docs/tc-pr-pipeline.md`](docs/tc-pr-pipeline.md).
 - It is uploaded to BrowserStack and Google Drive **only if the version in `frontend/app.json` is new**. Same version: nothing is re-uploaded.
 - On a new version, Drive keeps just the new APK; older ones are deleted after the new one is uploaded.
 - The BrowserStack app id (`bs://...`) is the workflow output `bs_url` and is shown in the run summary.
+- The BrowserStack app id (`bs://...`) is the workflow output `bs_url` and is shown in the run summary.
 
 To ship a new build, change `expo.version` in `frontend/app.json` in your PR.
 
 ### 5. After a release
 
 **Post-deployment checks** is manual. It checks the API `/health`, a basic API call, and that the version in `app.json` is on BrowserStack.
+
+## Use it in your own repo
+
+A fork does not copy secrets, so set up your own copy once:
+
+1. Fork this repo (or use it as a template) and clone it.
+2. Install the GitHub CLI and sign in once: `gh auth login`. This is the only sign-in; there is no token to create or paste.
+3. `cp .env.secrets.example .env.secrets` and fill it in (BrowserStack keys, your Test Management project and folder, the app's `EXPO_PUBLIC_*` values). `.env.secrets` is git-ignored.
+4. `./scripts/setup-secrets.sh` sends the values to your repo as GitHub secrets and variables. Add `--dry-run` to preview, or `--repo you/your-fork` to target another repo. It never prints secret values.
+5. Open a PR from your fork's `pr/workflow` branch to its own `main`, for example with `./scripts/make-pr.sh "feat(app): add card freeze"`. The pipeline runs in your fork with your credentials.
+
+The pipeline stops at the start with the names of anything still missing.
+
+What goes where:
+
+| Name                                                                                                                        | Kind     | Used for                                          |
+| --------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------- |
+| `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY`                                                                          | secret   | Device runs, `tc` sign-in, APK upload             |
+| `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_STRIPE_PK`, `EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME`, `EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET` | secret   | Building the APK                                  |
+| `TM_PROJECT`, `TM_FOLDER_ID`                                                                                                | variable | Project and folder the cases are saved in         |
+| `TM_PROJECT_NUM`, `TM_FOLDER_NAME`                                                                                          | variable | Only for the link and messages (optional)         |
+| `GDRIVE_SERVICE_ACCOUNT_JSON`, `GDRIVE_FOLDER_ID`                                                                           | secret   | Optional: Google Drive upload of the manual build |

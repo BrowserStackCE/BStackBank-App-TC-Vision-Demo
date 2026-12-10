@@ -6,6 +6,7 @@
 .env
 .env.*
 !.env.example
+!.env.secrets.example
 *.pem
 
 # Test Companion onboarding (local, per-machine)
