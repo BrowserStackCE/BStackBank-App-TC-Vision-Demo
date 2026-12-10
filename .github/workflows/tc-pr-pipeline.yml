@@ -319,7 +319,7 @@ jobs:
                 INSTRUCTION="$(node -p 'JSON.parse(require("fs").readFileSync("tc-work/gate.json","utf8")).text')"
                 echo "Revision $REVISION: $INSTRUCTION"
                 # Resume the same task: the agent keeps everything it saw on the device.
-                tc resume "$TASK_ID" "The reviewer asked for this change to the test cases. Apply it to the pending new cases and to tc-work/updates.yaml. Still do NOT save to Test Management, and do not re-explore the device unless the change needs a fact you have not observed. Change: ${INSTRUCTION}" \
+                tc resume "$TASK_ID" "The reviewer asked for this change to the test cases. Apply it to the pending new cases and to tc-work/updates.yaml. Still do NOT save to Test Management, and do not re-explore the device unless the change needs a fact you have not observed. HOW TO EDIT PENDING CASES: use only tc commands. Read them with tc tm review --last-generated --json (it shows the ids; to see steps run tc tm review --list), write the full corrected case as YAML to a file under tc-work/, and apply it with: tc tm review --edit <id> --from-file tc-work/<file>.yaml. To drop a case use tc tm review --reject <id>. Never open files under ~/.testcompanion (data, logs, secrets.json) or any .npmrc / .env file: they are credential-style files and nobody can approve access to them in this run. Change: ${INSTRUCTION}" \
                   --yolo --json 2>&1 | tee "tc-work/revise-$REVISION.log"
                 ;;
             esac
