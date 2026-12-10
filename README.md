@@ -114,6 +114,18 @@ A fork does not copy secrets, so set up your own copy once:
 
 The pipeline stops at the start with the names of anything still missing.
 
+### Add your secrets and variables
+
+Do this once for every repo (a fork, a template copy, or another account) that should run the pipeline:
+
+1. Copy `.env.secrets.example` to `.env.secrets`.
+2. Put the same names in it with your own values. `.env.secrets` is git-ignored, so it is never committed.
+3. Run `./scripts/setup-secrets.sh`. It sends the first group (BrowserStack and app values) as GitHub **secrets** and the `TM_*` names as GitHub **variables**.
+
+To find your Test Management ids, run `tc tm projects` (project id, for `TM_PROJECT`) and `tc tm folders -p <project>` (folder id, for `TM_FOLDER_ID`). `TM_PROJECT_NUM` is the number in the project's web link: `.../projects/<number>/...`.
+
+The pipeline stops at its first step if `TM_PROJECT`, `TM_FOLDER_ID`, `BROWSERSTACK_USERNAME` or `BROWSERSTACK_ACCESS_KEY` is missing. `TM_PROJECT_NUM` and `TM_FOLDER_NAME` are optional.
+
 What goes where:
 
 | Name                                                                                                                        | Kind     | Used for                                          |
