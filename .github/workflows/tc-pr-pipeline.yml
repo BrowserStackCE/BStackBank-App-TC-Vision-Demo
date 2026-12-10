@@ -229,7 +229,8 @@ jobs:
           2. EXPLORE: explore the NEW build on a real device and verify every changed behaviour. Base every case on what you actually saw on the device. If the device session cannot be started or is lost, STOP and report failure. Never write cases from the description alone.
           3. NEW CASES: auto-grant OS permission dialogs; generate manual, step-based cases for the new behaviour (title, preconditions, numbered steps, one clear expected result per step). Do not generate automation scripts.
           4. UPDATE EXISTING: read the existing cases in Test Management project ${TM_PROJECT}, folder ${TM_FOLDER_NAME} (folder id ${TM_FOLDER_ID}) with tc tm cases. For every existing case whose steps or expected results are now wrong because of this PR (extra step, renamed label, moved element), prepare an UPDATED version. Do not touch cases the PR does not affect.
-          5. DO NOT save anything to Test Management yet. Keep new cases pending (tc tm review) and write the updates to a file, tc-work/updates.yaml, in the format tc tm edit --from-file accepts. A human reviews first.
+          5a. GROUPS: decide which sub-folder of the Functional folder each NEW pending case belongs in (for example Transactions / Person filter, Transactions / Row details). Write tc-work/folders.json as a JSON array of objects: {\"path\": [\"Transactions\", \"Person filter\"], \"cases\": [\"T001\", \"T002\"]}. path is the chain of sub-folders under Functional, up to 3 levels, names under 40 characters, no slashes. Every pending case id must appear in exactly one group. Do not create the folders yourself; the pipeline creates them after approval. If you are unsure, leave a case out and it is saved in Functional itself.
+          5. DO NOT save anything to Test Management yet. Keep new cases pending (tc tm review). Write the updates to existing cases to tc-work/updates.yaml: first run tc tm pull <TC-id...> --project ${TM_PROJECT} --out tc-work/pulled to get each existing case as YAML, edit only the steps or expected results that changed, and put ALL the edited cases in ONE file, one YAML document per case separated by a line with ---. Every document MUST keep its identifier: (for example TC-1234) and its title:, and carry every field you want to keep, because the update replaces the case. Do not put new cases in this file (new cases stay pending). If no existing case needs a change, do not create the file. A human reviews first.
           6. Finish with a short report: new cases (id/title), existing cases to update (TC id + what changes), cases left untouched."
 
           # Retry only when the device session itself failed.
@@ -320,15 +321,60 @@ jobs:
           PENDING_IDS="$(tc tm review --last-generated --json | node -p 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));(Array.isArray(d)?d:(d.cases||d.pending||d.testCases||[])).map(c=>c.id||c.identifier).filter(Boolean).join(" ")')"
           echo "Pending ids to save: ${PENDING_IDS:-none}"
           if [ -n "$PENDING_IDS" ]; then
-            # shellcheck disable=SC2086
-            tc tm review --approve $PENDING_IDS --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --json | tee tc-work/approved.json
+            # Group the pending cases by the sub-folder the agent chose (tc-work/folders.json).
+            # Each group: create the missing sub-folders under the Functional folder (nested),
+            # then approve that group's cases into the deepest one. Cases the agent left out,
+            # or any problem with the file, fall back to the Functional folder itself.
+            node scripts/tc-folder-plan.js "$PENDING_IDS" tc-work/folders.json > tc-work/folder-plan.tsv || true
+            REST="$PENDING_IDS"
+            if [ -s tc-work/folder-plan.tsv ]; then
+              while IFS=$'\t' read -r FOLDER_PATH IDS_CSV; do
+                PARENT="$TM_FOLDER_ID"
+                IFS='/' read -ra PARTS <<< "$FOLDER_PATH"
+                for NAME in "${PARTS[@]}"; do
+                  # Reuse the sub-folder when an earlier group (or run) already made it.
+                  KEY="$PARENT/$NAME"
+                  CHILD="$(grep -F "$KEY"$'\t' tc-work/folder-ids.tsv 2>/dev/null | cut -f2 | head -1 || true)"
+                  if [ -z "$CHILD" ]; then
+                    # tc cannot list sub-folders on BrowserStack and refuses a duplicate name, so a
+                    # folder that already exists (an earlier run) cannot be found. Make the name
+                    # unique with the PR number instead of failing the whole save.
+                    if OUT="$(tc tm create-folder "$TM_PROJECT" "$NAME" --parent "$PARENT" --json 2>&1)"; then
+                      CHILD="$(printf '%s' "$OUT" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
+                    elif OUT="$(tc tm create-folder "$TM_PROJECT" "$NAME (PR $PR_NUMBER)" --parent "$PARENT" --json 2>&1)"; then
+                      CHILD="$(printf '%s' "$OUT" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
+                    else
+                      echo "Could not create folder '$NAME' under $PARENT, saving in the parent instead: $OUT"
+                      CHILD="$PARENT"
+                    fi
+                    printf '%s\t%s\n' "$KEY" "$CHILD" >> tc-work/folder-ids.tsv
+                  fi
+                  PARENT="$CHILD"
+                done
+                GROUP_IDS="${IDS_CSV//,/ }"
+                echo "Saving $GROUP_IDS into $FOLDER_PATH (folder $PARENT)"
+                # shellcheck disable=SC2086
+                tc tm review --approve $GROUP_IDS --project "$TM_PROJECT" --folder "$PARENT" --json | tee -a tc-work/approved.json
+                for I in $GROUP_IDS; do REST="${REST//$I/}"; done
+              done < tc-work/folder-plan.tsv
+            fi
+            REST="$(echo $REST)"
+            if [ -n "$REST" ]; then
+              echo "Saving ungrouped cases into the Functional folder: $REST"
+              # shellcheck disable=SC2086
+              tc tm review --approve $REST --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --json | tee -a tc-work/approved.json
+            fi
           else
             echo "No pending new cases to save."
           fi
+          # tc tm edit --from-file takes ONE case; tc tm push takes many "---" separated
+          # documents and updates every one that carries an identifier. The new cases are
+          # already saved above, so only documents with an identifier are pushed here.
           if [ -s tc-work/updates.yaml ]; then
-            IDS="$(grep -oE 'TC-[0-9]+' tc-work/updates.yaml | sort -u | tr '\n' ' ')"
-            # shellcheck disable=SC2086
-            tc tm edit $IDS --project "$TM_PROJECT" --from-file tc-work/updates.yaml
+            tc tm push tc-work/updates.yaml --project "$TM_PROJECT" --folder "$TM_FOLDER_ID" --dry-run
+            tc tm push tc-work/updates.yaml --project "$TM_PROJECT" --folder "$TM_FOLDER_ID"
+          else
+            echo "No updates to existing cases."
           fi
           echo "decision=approve" >> "$GITHUB_OUTPUT"
           CASE_IDS="$(tc tm cases -p "$TM_PROJECT" -f "$TM_FOLDER_ID" --json | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).map?.(c=>c.identifier||c.id).join(",")' 2>/dev/null || true)"

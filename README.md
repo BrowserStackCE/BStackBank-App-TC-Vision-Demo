@@ -62,7 +62,7 @@ Built on `pr/workflow` to show self-healing and test-case updates. Requirements 
 7. It posts them as a comment on the PR and waits.
 8. **YOU** read the comment and reply `/tc approve`, `/tc revise <what to change>` or `/tc reject`.
 9. On `/tc revise`, the same agent changes the cases and posts again (back to step 8, up to 5 rounds).
-10. On `/tc approve`, the new cases are saved and the existing ones are updated in Test Management.
+10. On `/tc approve`, the new cases are saved into nested sub-folders under the Functional folder (created if missing, up to 3 levels, grouped by the agent), and the existing cases are updated in place in their own folders.
 11. `handoff` writes the app id and case ids to the run summary.
 
 **What is left for you after that**

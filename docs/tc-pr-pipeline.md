@@ -20,6 +20,15 @@ Comment on the PR (write access required):
 
 No answer within 120 min ends the run with nothing written.
 
+## Test Management folders
+
+New cases go into sub-folders of the Functional folder (`PR-82`, folder `61028035`). The agent groups the pending cases (`tc-work/folders.json`, for example `Transactions / Person filter`), and after approval the pipeline creates the missing folders (nested, up to 3 levels) and saves each group into its deepest folder. Cases the agent leaves out are saved in Functional itself. Existing cases are updated where they already are.
+
+Limits of `tc` on BrowserStack Test Management:
+
+- It can create folders and nest them (`tc tm create-folder --parent`), and save cases into a folder by id.
+- It cannot list sub-folders or delete folders, and it refuses a duplicate name. If a folder name already exists (for example from an earlier run), the pipeline creates `<name> (PR <n>)` instead; delete leftover folders by hand in Test Management.
+
 ## Why one `tc-cases` job
 
 Separate jobs get separate machines, which would lose the tc install, login, task and device context. Stages are steps in one job instead.
