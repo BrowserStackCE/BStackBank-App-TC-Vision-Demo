@@ -68,7 +68,12 @@ The code on `pr/workflow` never changes, so there is nothing to reset in git. To
    - Manually: open the folder in Test Management and delete that PR's cases.
    - Or with a command: `tc tm cases -f <folder id>` to list them, then `tc tm rm <case ids>`.
 3. Leave the APK alone. It is reused while `expo.version` is the same; on a new version the old Drive APK is replaced.
-4. Open the PR again from `pr/workflow` (step 3).
+4. **Sync other changes to `main`** (only if you changed something that is not the feature, like the README or a workflow file on `pr/workflow`):
+   - `bash scripts/sync-to-main.sh` is a dry run. It lists what would be copied to `main`, what would be deleted, and what is skipped as the feature.
+   - `bash scripts/sync-to-main.sh --apply` does it: it copies those files onto `main`, commits and pushes, then switches you back to `pr/workflow`.
+   - Commit and push `pr/workflow` first. The script stops if you have uncommitted or unpushed changes.
+5. **Check that the feature did not reach `main`**: `bash scripts/check-feature-not-on-main.sh`. It prints `PASS` when the Transactions person filter is only on `pr/workflow`, and `FAIL` with the reason otherwise. It only reads git, so it is safe to run any time.
+6. Open the PR again from `pr/workflow` (step 3).
 
 ---
 
@@ -76,15 +81,15 @@ The code on `pr/workflow` never changes, so there is nothing to reset in git. To
 
 ### Repo layout
 
-| Path                    | What it is                                                               |
-| ----------------------- | ------------------------------------------------------------------------ |
-| `frontend/`             | Expo (React Native) Android app, calls the API at `EXPO_PUBLIC_API_URL`  |
-| `backend/`              | Express API (Neon Postgres)                                              |
-| `.github/workflows/`    | All workflows, including `tc-pr-pipeline.yml`                            |
-| `.github/tc-context/`   | Requirement files Test Companion reads for a PR                          |
-| `.test-companionrules/` | Rules the agent follows (see below)                                      |
-| `scripts/`              | `make-pr.sh`, `tc-gate.js`, `tc-folder-plan.js`, `check-commit-title.js` |
-| `docs/`                 | Longer notes on the pipeline and environments                            |
+| Path                    | What it is                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `frontend/`             | Expo (React Native) Android app, calls the API at `EXPO_PUBLIC_API_URL`                                                     |
+| `backend/`              | Express API (Neon Postgres)                                                                                                 |
+| `.github/workflows/`    | All workflows, including `tc-pr-pipeline.yml`                                                                               |
+| `.github/tc-context/`   | Requirement files Test Companion reads for a PR                                                                             |
+| `.test-companionrules/` | Rules the agent follows (see below)                                                                                         |
+| `scripts/`              | `make-pr.sh`, `tc-gate.js`, `tc-folder-plan.js`, `check-commit-title.js`, `sync-to-main.sh`, `check-feature-not-on-main.sh` |
+| `docs/`                 | Longer notes on the pipeline and environments                                                                               |
 
 ### Workflows
 
