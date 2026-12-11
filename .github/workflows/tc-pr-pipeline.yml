@@ -40,7 +40,7 @@ permissions:
   actions: read
 
 # Test Management ids come from repository Variables (Settings > Secrets and variables >
-# Actions > Variables), set by scripts/setup-secrets.sh, so this file works on any account.
+# Actions > Variables), so this file works on any account.
 env:
   TM_PROJECT: ${{ vars.TM_PROJECT }} # project identifier, e.g. PR-82
   TM_FOLDER_ID: ${{ vars.TM_FOLDER_ID }} # folder new cases are saved under
@@ -187,7 +187,7 @@ jobs:
             [ -n "${!NAME:-}" ] || MISSING="$MISSING $NAME"
           done
           if [ -n "$MISSING" ]; then
-            echo "::error::Missing setup:$MISSING. Fill .env.secrets and run ./scripts/setup-secrets.sh (see README)."
+            echo "::error::Missing setup:$MISSING. Add them under Settings > Secrets and variables > Actions (see README)."
             exit 1
           fi
 

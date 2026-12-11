@@ -6,13 +6,12 @@ Open a PR, the pipeline explores the new build on a real device, and you approve
 ## Table of contents
 
 1. [How to use it](#how-to-use-it)
-   - [1. Fork it](#1-fork-it)
-   - [2. Add your credentials](#2-add-your-credentials)
-   - [3. Know the branches](#3-know-the-branches)
-   - [4. Trigger the PR pipeline](#4-trigger-the-pr-pipeline)
-   - [5. What happens after you trigger it](#5-what-happens-after-you-trigger-it)
-   - [6. Review the cases from the PR comment](#6-review-the-cases-from-the-pr-comment)
-   - [7. Start over](#7-start-over)
+   - [1. Clone it](#1-clone-it)
+   - [2. Know the branches](#2-know-the-branches)
+   - [3. Trigger the PR pipeline](#3-trigger-the-pr-pipeline)
+   - [4. What happens after you trigger it](#4-what-happens-after-you-trigger-it)
+   - [5. Review the cases from the PR comment](#5-review-the-cases-from-the-pr-comment)
+   - [6. Run it again](#6-run-it-again)
 2. [Internals](#internals)
    - [Repo layout](#repo-layout)
    - [Workflows](#workflows)
@@ -26,33 +25,23 @@ Open a PR, the pipeline explores the new build on a real device, and you approve
 
 ## How to use it
 
-### 1. Fork it
+### 1. Clone it
 
-- Fork this repo (or use it as a template) and clone your copy.
-- Install the [GitHub CLI](https://cli.github.com) and sign in once: `gh auth login`. No token to create or paste.
+- Clone this repo. The secrets and variables are already set on it, so there is nothing else to configure.
+- Install the [GitHub CLI](https://cli.github.com) and sign in once: `gh auth login`. `make-pr.sh` uses it to open the PR.
 
-### 2. Add your credentials
+### 2. Know the branches
 
-A fork does not copy secrets, so set up your copy once:
+- **`main`**: the production code plus the pipeline itself (workflows, scripts, docs). No demo feature lives here.
+- **`pr/workflow`**: `main` plus one extra feature (the Transactions person filter), its tests and the requirement files in `.github/tc-context/`. This is the branch you open the PR from. It is never merged, so it stays exactly as it is and the PR can be made again and again.
 
-- `cp .env.secrets.example .env.secrets` and fill in the values (it is git-ignored).
-- `./scripts/setup-secrets.sh` sends them to your repo as GitHub secrets and variables (add `--dry-run` to preview).
-- Test Management ids: run `tc tm projects` for `TM_PROJECT` and `tc tm folders -p <project>` for `TM_FOLDER_ID`.
-- The pipeline stops at its first step and names anything still missing.
+### 3. Trigger the PR pipeline
 
-### 3. Know the branches
-
-- **`main`**: the final production code plus the pipeline itself (workflows, scripts, docs). It is tagged `prod-baseline`. No demo feature lives here.
-- **`pr/workflow`**: the working branch. It holds the demo feature (the Transactions person filter), its tests and the requirement files in `.github/tc-context/`. All new work goes here, never straight on `main`.
-
-### 4. Trigger the PR pipeline
-
-- Put the requirement material (md, txt, pdf, docx, screenshots) in `.github/tc-context/`.
-- `git checkout pr/workflow`, make your change.
+- `git checkout pr/workflow`.
 - Run `./scripts/make-pr.sh "feat(app): what you changed"`. The title must be `type(scope): message`.
-- Merge the PR later with **Merge commit** so the title stays in the history.
+- The PR opens to `main` and the checks and the pipeline start by themselves.
 
-### 5. What happens after you trigger it
+### 4. What happens after you trigger it
 
 - The checks run (PR title, Backend CI, Mobile CI).
 - The pipeline builds the release APK and uploads it to BrowserStack as `BStackBankPR<n>`.
@@ -61,7 +50,7 @@ A fork does not copy secrets, so set up your copy once:
 - It prepares new test cases and updates to existing cases that the PR made wrong.
 - Nothing is saved to Test Management yet; the cases wait for you.
 
-### 6. Review the cases from the PR comment
+### 5. Review the cases from the PR comment
 
 The pipeline posts the **new cases** and the **proposed updates to existing cases** (the diff) as a comment on the PR. Reply on the PR (write access needed):
 
@@ -70,16 +59,16 @@ The pipeline posts the **new cases** and the **proposed updates to existing case
 - `/tc reject`: stop, nothing is written.
 - No reply within 120 minutes ends the run with nothing written.
 
-### 7. Start over
+### 6. Run it again
 
-To drop everything on `pr/workflow` and go back to production code (close any open PR from it first):
+The code on `pr/workflow` never changes, so there is nothing to reset in git. To get back to a clean start:
 
-```bash
-git fetch origin --tags
-git checkout pr/workflow
-git reset --hard prod-baseline
-git push --force-with-lease origin pr/workflow
-```
+1. **Close the PR** on GitHub (do not merge it).
+2. **Delete the test cases that run created** in Test Management, in the sub-folders under the `TM_FOLDER_ID` folder.
+   - Manually: open the folder in Test Management and delete that PR's cases.
+   - Or with a command: `tc tm cases -f <folder id>` to list them, then `tc tm rm <case ids>`.
+3. Leave the APK alone. It is reused while `expo.version` is the same; on a new version the old Drive APK is replaced.
+4. Open the PR again from `pr/workflow` (step 3).
 
 ---
 
@@ -87,15 +76,15 @@ git push --force-with-lease origin pr/workflow
 
 ### Repo layout
 
-| Path                    | What it is                                                              |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `frontend/`             | Expo (React Native) Android app, calls the API at `EXPO_PUBLIC_API_URL` |
-| `backend/`              | Express API (Neon Postgres)                                             |
-| `.github/workflows/`    | All workflows, including `tc-pr-pipeline.yml`                           |
-| `.github/tc-context/`   | Requirement files Test Companion reads for a PR                         |
-| `.test-companionrules/` | Rules the agent follows (see below)                                     |
-| `scripts/`              | `make-pr.sh`, `setup-secrets.sh`, `tc-gate.js`, `tc-folder-plan.js`     |
-| `docs/`                 | Longer notes on the pipeline and environments                           |
+| Path                    | What it is                                                               |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `frontend/`             | Expo (React Native) Android app, calls the API at `EXPO_PUBLIC_API_URL`  |
+| `backend/`              | Express API (Neon Postgres)                                              |
+| `.github/workflows/`    | All workflows, including `tc-pr-pipeline.yml`                            |
+| `.github/tc-context/`   | Requirement files Test Companion reads for a PR                          |
+| `.test-companionrules/` | Rules the agent follows (see below)                                      |
+| `scripts/`              | `make-pr.sh`, `tc-gate.js`, `tc-folder-plan.js`, `check-commit-title.js` |
+| `docs/`                 | Longer notes on the pipeline and environments                            |
 
 ### Workflows
 
@@ -124,8 +113,6 @@ Three connected jobs (**YOU** marks a human step):
    6. On approve, saves new cases into sub-folders and updates existing cases in place.
 3. **handoff**: runs only after approval and writes the app id and case ids to the run summary for the automation repo.
 
-**Left for you after that:** merge the PR with **Merge commit**, and start the automation from the separate test repo using the `handoff` summary.
-
 More detail in [`docs/tc-pr-pipeline.md`](docs/tc-pr-pipeline.md).
 
 ### Test Management folders
@@ -133,9 +120,11 @@ More detail in [`docs/tc-pr-pipeline.md`](docs/tc-pr-pipeline.md).
 - New cases go into sub-folders of the `TM_FOLDER_ID` folder, grouped by the agent (for example `Checkout / Card payment`).
 - After approval the pipeline creates the missing folders (nested, up to 3 levels) and saves each group in its deepest folder.
 - Cases the agent leaves out are saved in the main folder itself. Existing cases are updated where they are.
-- `tc` cannot list or delete sub-folders and refuses duplicate names, so a clash becomes `<name> (PR <n>)`.
+- `tc` cannot list or delete sub-folders and refuses duplicate names, so a clash becomes `<name> (PR <n>)`. Delete leftover folders by hand.
 
 ### Secrets and variables
+
+Already set on this repo (Settings > Secrets and variables > Actions). The pipeline stops at its first step and names anything missing.
 
 | Name                                                                                                                        | Kind     | Used for                                          |
 | --------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------- |
@@ -144,8 +133,6 @@ More detail in [`docs/tc-pr-pipeline.md`](docs/tc-pr-pipeline.md).
 | `TM_PROJECT`, `TM_FOLDER_ID`                                                                                                | variable | Project and folder the cases are saved in         |
 | `TM_PROJECT_NUM`, `TM_FOLDER_NAME`                                                                                          | variable | Only for the link and messages (optional)         |
 | `GDRIVE_SERVICE_ACCOUNT_JSON`, `GDRIVE_FOLDER_ID`                                                                           | secret   | Optional: Google Drive upload of the manual build |
-
-PRs from forks never get secrets, so open the PR inside your own copy of the repo.
 
 ### Rules for the agent
 
