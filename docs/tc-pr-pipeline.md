@@ -8,7 +8,15 @@ Workflow: `.github/workflows/tc-pr-pipeline.yml`. Starts on a PR to `main` (fron
 | `tc-cases` | One runner for all of Test Companion: installs the **latest** `tc`, gathers requirements (PR diff, PR text, files in `.github/tc-context/`), explores the new build, prepares new cases and updates to existing ones, then waits for you. |
 | `handoff`  | Runs only after approval; summary for the automation repo.                                                                                                                                                                                |
 
+| `automate` | Runs only after approval. Checks out the suite repo (`SUITE_REPO`, token `TEST_REPO_TOKEN`), has `tc` add or update the scenarios, steps and page objects for the new and changed cases (tagged `@TC-<id>`), runs them on BrowserStack against the PR build, then the full functional suite. A failure is sent back to the same `tc` task to fix, up to 5 times per stage. On green it pushes `tc/auto-pr-<n>`, opens a PR on the suite repo (body carries `BS_APP_ID: bs://...`), marks the cases Automated in Test Management and comments the link on this PR. If it still fails after 5 attempts no suite PR is raised. |
+
 Cases stay pending (nothing in Test Management) until you approve.
+
+## Suite PR and merge order
+
+The suite repo's CI runs for `tc/auto-pr-*` PRs against the PR build (read from `BS_APP_ID` in the PR body) and includes the Percy gate. You merge the suite PR first, then this PR. Percy diffs are expected for UI changes; approve them in Percy.
+
+Extra setup: secret `TEST_REPO_TOKEN` (write access to the suite repo, needs `contents` and `pull requests`), optional variable `SUITE_REPO` (default `yashcdev/Test-Companion-Demo-Vision`). The suite repo's `ci.yml`, `_device-tests.yml` and the `@TC-<id>` tags on scenarios are part of the contract; those changes live in the suite repo and must be committed there.
 
 ## Steering from the PR
 
