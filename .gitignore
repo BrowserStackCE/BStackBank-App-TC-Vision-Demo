@@ -16,3 +16,6 @@ yash-demo-banking-app-firebase-adminsdk-*.json
 
 # Misc
 plan.md
+
+# Suite repo has its own git remote; changes there are committed in that repo
+testing-flow/

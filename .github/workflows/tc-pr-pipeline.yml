@@ -49,6 +49,7 @@ env:
   PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
   GATE_TIMEOUT_MIN: '120' # how long each approval gate waits for a comment
   MAX_REVISIONS: '5'
+  SUITE_REPO: ${{ vars.SUITE_REPO || 'yashcdev/Test-Companion-Demo-Vision' }} # automation (test suite) repo
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -154,6 +155,7 @@ jobs:
     outputs:
       decision: ${{ steps.review.outputs.decision }}
       case_ids: ${{ steps.final.outputs.case_ids }}
+      task_id: ${{ steps.explore.outputs.task_id }}
     env:
       BS_URL: ${{ needs.build.outputs.bs_url }}
       GH_TOKEN: ${{ github.token }}
@@ -441,3 +443,115 @@ jobs:
             echo
             echo "The automation workflow in the test repo takes it from here."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # 4. After approval: automate the cases in the suite repo, verify on BrowserStack
+  #    (feature run, then full suite; up to MAX_RETRIES fixes) and open a suite PR.
+  # ---------------------------------------------------------------------------
+  automate:
+    needs: [build, tc-cases, handoff]
+    if: needs.tc-cases.outputs.decision == 'approve'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      BS_URL: ${{ needs.build.outputs.bs_url }}
+      GH_TOKEN: ${{ secrets.TEST_REPO_TOKEN }}
+      BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+      BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+      MAX_RETRIES: '5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # The PR diff, PR text and context files gathered by tc-cases.
+      - uses: actions/download-artifact@v4
+        with:
+          name: tc-cases-logs
+          path: tc-work
+
+      - name: Check setup
+        run: |
+          [ -n "${GH_TOKEN:-}" ] || { echo "::error::Secret TEST_REPO_TOKEN (write access to $SUITE_REPO) is missing."; exit 1; }
+
+      - name: Check out the suite repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SUITE_REPO }}
+          token: ${{ secrets.TEST_REPO_TOKEN }}
+          path: suite
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+          cache-dependency-path: suite/pom.xml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install tc (latest)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/tc-install.sh https://test-companion.browserstack.com/cli/install.sh
+          sh /tmp/tc-install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sign in
+        timeout-minutes: 2
+        run: |
+          tc auth login
+          tc tm use browserstack
+
+      - name: Automate, verify on BrowserStack, open suite PR
+        id: auto
+        env:
+          SUITE_DIR: ${{ github.workspace }}/suite
+        run: bash scripts/tc-automate.sh
+
+      # Best effort: the suite PR is already open, so a failure here must not fail the run.
+      - name: Mark cases Automated in Test Management
+        if: steps.auto.outputs.result == 'passed'
+        continue-on-error: true
+        run: |
+          mkdir -p tc-work/automated
+          for TAG in $(cat tc-work/changed-tags.txt); do
+            ID="${TAG#@}"
+            tc tm pull "$ID" --project "$TM_PROJECT" --out tc-work/automated || continue
+            F="tc-work/automated/$ID.yaml"
+            [ -f "$F" ] || continue
+            if grep -q '^automation_status:' "$F"; then
+              sed -i 's/^automation_status:.*/automation_status: automated/' "$F"
+            else
+              echo 'automation_status: automated' >> "$F"
+            fi
+            tc tm push "$F" --project "$TM_PROJECT" || echo "Could not set automation status on $ID"
+          done
+
+      - name: Report on the PR
+        if: always()
+        env:
+          RESULT: ${{ steps.auto.outputs.result }}
+          SUITE_PR: ${{ steps.auto.outputs.suite_pr_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "${RESULT:-none}" in
+            passed)  MSG="Automation raised ${SUITE_PR}. The feature run and the full suite passed on BrowserStack against this PR's build. Review and merge it, then merge this PR." ;;
+            nothing) MSG="No new or changed cases needed automation." ;;
+            failed)  MSG="Automation still failed after ${MAX_RETRIES} attempts, so no suite PR was raised. Logs: ${RUN_URL}" ;;
+            *)       MSG="The automation job ended before a result. Logs: ${RUN_URL}" ;;
+          esac
+          gh pr comment "$PR_NUMBER" --body "$MSG" || true
+          echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: automate-logs
+          path: tc-work/
+          if-no-files-found: ignore
+          retention-days: 7
